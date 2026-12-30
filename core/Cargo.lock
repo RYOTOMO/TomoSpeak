@@ -2371,6 +2371,7 @@ dependencies = [
  "tracing",
  "tracing-subscriber",
  "tsclientlib",
+ "tsproto-packets",
 ]
 
 [[package]]

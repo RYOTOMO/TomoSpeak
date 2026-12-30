@@ -114,11 +114,16 @@ struct Args {
     addr: String,
     nick: String,
     password: Option<String>,
+    log_commands: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let mut args =
-        Args { addr: String::new(), nick: "tscli".to_owned(), password: None };
+    let mut args = Args {
+        addr: String::new(),
+        nick: "tscli".to_owned(),
+        password: None,
+        log_commands: false,
+    };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
         match arg.as_str() {
@@ -130,6 +135,9 @@ fn parse_args() -> Result<Args, String> {
             }
             "--password" => {
                 args.password = Some(it.next().ok_or("--password needs a value")?);
+            }
+            "--log-commands" => {
+                args.log_commands = true;
             }
             "--help" | "-h" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),

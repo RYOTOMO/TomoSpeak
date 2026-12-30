@@ -243,6 +243,16 @@ MainWindow::MainWindow(QWidget* parent)
     if (QCoreApplication::arguments().contains(QStringLiteral("--collapsed")))
         toggleSidebar();
 
+    /* 联调用：环境变量直连（不经过地址输入框，不写入历史或设置） */
+    const QString envAddr = qEnvironmentVariable("TOMOSPEAK_AUTOCONNECT_ADDR");
+    if (!envAddr.isEmpty() && m_backend) {
+        const QString nick = qEnvironmentVariable("TOMOSPEAK_AUTOCONNECT_NICK", m_nickEdit->text());
+        const QString pw = qEnvironmentVariable("TOMOSPEAK_AUTOCONNECT_PASSWORD");
+        QTimer::singleShot(300, this, [this, envAddr, nick, pw] {
+            m_backend->connectToServer(envAddr, nick, pw);
+        });
+    }
+
     /* 默认服务器自动连接 */
     const int di = defaultIndex();
     if (di >= 0 && !m_history[di].address.isEmpty() &&

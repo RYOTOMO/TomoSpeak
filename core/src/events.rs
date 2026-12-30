@@ -146,18 +146,21 @@ impl Inner {
 }
 
 /// A `CString` which is allowed to be empty (pointing to a NUL byte).
-struct CStringOrEmpty(std::ffi::CString);
+struct CStringOrEmpty(Option<std::ffi::CString>);
 
 impl CStringOrEmpty {
     fn new(s: &str) -> Self {
         // NUL bytes cannot appear in C strings; replace them instead of failing.
         let cleaned: String = s.chars().filter(|&c| c != '\0').collect();
-        Self(std::ffi::CString::new(cleaned).unwrap_or_default())
+        Self(Some(std::ffi::CString::new(cleaned).unwrap_or_default()))
     }
 
-    fn empty() -> Self { Self(std::ffi::CString::default()) }
+    fn empty() -> Self { Self(None) }
 
-    fn as_ptr(&self) -> *const std::ffi::c_char { self.0.as_ptr() }
+    /// NULL when there is no text, a NUL-terminated string otherwise.
+    fn as_ptr(&self) -> *const std::ffi::c_char {
+        self.0.as_ref().map_or(std::ptr::null(), |s| s.as_ptr())
+    }
 }
 
 /// How the connection task ended.
@@ -190,12 +193,20 @@ pub(crate) async fn connection_task(
     if let Some(password) = password {
         options = options.password(password);
     }
+    // Debug knob (not part of the C ABI): set TS_TOMOSPEAK_LOG_COMMANDS=1 to
+    // dump all protocol commands through the tracing logger.
+    if std::env::var_os("TS_TOMOSPEAK_LOG_COMMANDS").is_some() {
+        options = options.log_commands(true);
+    }
     let con = match options.connect() {
         Ok(con) => SyncConnection::from(con),
         Err(e) => {
             // Only identity generation can fail here; everything else happens
-            // asynchronously on the event stream.
+            // asynchronously on the event stream. Release the command channel
+            // so a new `ts_connect` is possible.
             let msg = e.to_string();
+            inner.set_connected(false);
+            drop(inner.cmd_tx.lock().unwrap().take());
             inner.set_last_error(&msg);
             inner.dispatch(PreparedEvent::text(TsEventKind::ConnectFailed, msg));
             return;
@@ -430,7 +441,7 @@ fn handle_book_events(
                             .map(|state| state.server.name.clone())
                             .unwrap_or_default();
                         inner.dispatch(PreparedEvent::text(TsEventKind::Connected, name));
-                        subscribe_all(con, inner);
+                        initialize_server_state(con, inner);
                     }
                 }
                 match scope(&id) {
@@ -505,11 +516,25 @@ fn handle_book_events(
     Ok(())
 }
 
-/// Subscribe to all channels so the user list covers the whole server, like
-/// the official client does. Also makes tsclientlib auto-subscribe to new
-/// channels.
-fn subscribe_all(con: &mut SyncConnection, _inner: &Arc<Inner>) {
+/// Kick off the initial state sync after connecting, like the official
+/// client: request the full channel list (with all optional data flags) and
+/// subscribe to all channels so we see every user. tsclientlib also
+/// auto-subscribes to channels created later once it saw our
+/// `channelsubscribeall`.
+fn initialize_server_state(con: &mut SyncConnection, _inner: &Arc<Inner>) {
     use tsclientlib::OutCommandExt;
+
+    // channellist -topic -flags -voice -limits -icon -secondsempty
+    let mut cmd = tsclientlib::messages::c2s::OutChannelListRequestMessage::new();
+    for flag in ["-topic", "-flags", "-voice", "-limits", "-icon", "-secondsempty"] {
+        // An argument with an empty value is written without `=`, i.e. a flag.
+        cmd.write_arg(flag, &"");
+    }
+    if let Err(e) = cmd.send(con) {
+        tracing::warn!("Failed to request the channel list: {e}");
+    }
+
+    // channelsubscribeall
     let cmd = match con.get_state() {
         Ok(state) => state.server.set_subscribed(true),
         Err(e) => {
@@ -562,7 +587,9 @@ fn build_channel_list_event(state: &data::Connection) -> PreparedEvent {
         .map(|ch| OwnedChannel {
             id: ch.id.0,
             parent_id: ch.parent.0,
-            order: ch.order.0.clamp(i32::MIN as u64, i32::MAX as u64) as i32,
+            // Real channel ids are small; saturate instead of panicking on
+            // nonsense values.
+            order: i32::try_from(ch.order.0).unwrap_or(i32::MAX),
             user_count: counts.get(&ch.id.0).copied().unwrap_or(0),
             has_password: ch.has_password.unwrap_or(false),
             name: ch.name.clone(),
@@ -723,5 +750,84 @@ mod tests {
         assert_eq!(scope(&PropertyId::ClientInputMuted(ClientId(1))), Scope::Client);
         assert_eq!(scope(&PropertyId::ServerGroup(tsclientlib::ServerGroupId(1))), Scope::Other);
         assert_eq!(scope(&PropertyId::Connection), Scope::Other);
+    }
+
+    /// A real `initserver` packet, taken from the tsclientlib test suite.
+    const INITSERVER: &[u8] = br#"initserver virtualserver_name=TeamSpeak\s]I[\sServer virtualserver_welcomemessage=Welcome\sto\sTeamSpeak,\scheck\s[URL]www.teamspeak.com[\/URL]\sfor\slatest\sinformation virtualserver_platform=Linux virtualserver_version=3.11.0\s[Build:\s1578903157] virtualserver_maxclients=32 virtualserver_created=1571572631 virtualserver_codec_encryption_mode=2 virtualserver_hostmessage virtualserver_hostmessage_mode=0 virtualserver_default_server_group=8 virtualserver_default_channel_group=8 virtualserver_hostbanner_url virtualserver_hostbanner_gfx_url virtualserver_hostbanner_gfx_interval=0 virtualserver_priority_speaker_dimm_modificator=-18.0000 virtualserver_id=1 virtualserver_hostbutton_tooltip virtualserver_hostbutton_url virtualserver_hostbutton_gfx_url virtualserver_name_phonetic virtualserver_ip=0.0.0.0,\s:: virtualserver_ask_for_privilegekey=0 virtualserver_hostbanner_mode=0 virtualserver_channel_temp_delete_delay_default=0 virtualserver_nickname client_nickname=TeamSpeakUser client_version=3.?.?\s[Build:\s5680278000] client_platform=Windows client_input_muted=0 client_output_muted=0 client_outputonly_muted=0 client_input_hardware=1 client_output_hardware=1 client_default_channel client_default_channel_password client_server_password client_meta_data client_version_sign=DX5NIYLvfJEUjuIbCidnoeozxIDRRkpq3I9vVMBmE9L2qnekOoBzSenkzsg2lC9CMv8K5hkEzhr2TYUYSwUXCg== client_security_hash client_key_offset=354 client_away=0 client_away_message client_nickname_phonetic client_default_token client_badges client_myteamspeak_id client_integrations client_active_integrations_info client_myteamspeak_avatar client_signed_badges acn=TeamSpeakUser aclid=2 pv=7 client_talk_power=75 client_needed_serverquery_view_power=75 virtualserver_icon_id=0"#;
+
+    /// A real `channellist` answer (from the ts_bookkeeping benchmarks).
+    const CHANNELLIST: &[u8] = b"channellist cid=2 cpid=0 channel_name=Trusted\\sChannel channel_topic channel_codec=0 channel_codec_quality=0 channel_maxclients=0 channel_maxfamilyclients=-1 channel_order=1 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=0 channel_flag_maxfamilyclients_unlimited=0 channel_flag_maxfamilyclients_inherited=1 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic channel_icon_id=0 channel_flag_private=0|cid=4 cpid=2 channel_name=Ding channel_topic channel_codec=4 channel_codec_quality=7 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=0 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=0 channel_flag_maxfamilyclients_inherited=1 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic=Neo channel_icon_id=0 channel_flag_private=0|cid=6 cpid=2 channel_name=Heavy channel_topic channel_codec=2 channel_codec_quality=7 channel_maxclients=-1 channel_maxfamilyclients=-1 channel_order=4 channel_flag_permanent=1 channel_flag_semi_permanent=0 channel_flag_default=0 channel_flag_password=0 channel_codec_latency_factor=1 channel_codec_is_unencrypted=1 channel_delete_delay=0 channel_flag_maxclients_unlimited=1 channel_flag_maxfamilyclients_unlimited=0 channel_flag_maxfamilyclients_inherited=1 channel_needed_talk_power=0 channel_forced_silence=0 channel_name_phonetic=Not\\senough\\sChannels channel_icon_id=0 channel_flag_private=0";
+
+    /// A real `cliententerview` packet for a user in channel 2.
+    const CLIENT_ENTER_VIEW: &[u8] = b"notifycliententerview reasonid=0 ctid=2 clid=5 client_database_id=1 client_nickname=Tester client_type=0 cfid=0 client_unique_identifier=abcdef client_flag_avatar client_description client_icon_id=0 client_input_muted=1 client_output_muted=0 client_outputonly_muted=0 client_input_hardware=1 client_output_hardware=1 client_meta_data client_is_recording=0 client_channel_group_id=8 client_channel_group_inherited_channel_id=2 client_servergroups=8 client_away=0 client_away_message client_talk_power=0 client_talk_request=0 client_talk_request_msg client_is_talker=0 client_is_priority_speaker=0 client_unread_messages=0 client_nickname_phonetic client_needed_serverquery_view_power=75 client_is_channel_commander=0 client_country client_badges=overwolf=0 client_myteamspeak_id client_integrations";
+
+    #[test]
+    fn channellist_request_serializes_with_flags() {
+        // A flag is an argument with an empty value; the `=` is dropped.
+        let mut cmd = tsclientlib::messages::c2s::OutChannelListRequestMessage::new();
+        for flag in ["-topic", "-flags", "-voice", "-limits", "-icon", "-secondsempty"] {
+            cmd.write_arg(flag, &"");
+        }
+        let content = cmd.0.content();
+        let text = std::str::from_utf8(content).unwrap();
+        assert_eq!(text, "channellist -topic -flags -voice -limits -icon -secondsempty");
+    }
+
+    #[test]
+    fn channellist_and_clients_reach_the_ts_events() {
+        use tsproto_packets::packets::{Direction, Flags, OutPacket, PacketType};
+
+        let p = OutPacket::new_with_dir(Direction::S2C, Flags::empty(), PacketType::Command);
+        let header = p.header();
+
+        // Build the book from the initserver packet, like a real connection.
+        let init = tsclientlib::InMessage::new(&header, INITSERVER).unwrap();
+        let tsclientlib::InMessage::InitServer(initserver) = init else {
+            panic!("expected initserver");
+        };
+        let identity = tsclientlib::Identity::create();
+        let mut book =
+            tsclientlib::data::Connection::new(identity.key().to_pub(), &initserver);
+
+        // Feed the channellist answer and the client enter view.
+        let msg = tsclientlib::InMessage::new(&header, CHANNELLIST).unwrap();
+        let (events, handled) = book.handle_command(&msg).unwrap();
+        assert!(handled);
+        assert!(
+            events.iter().any(|e| matches!(e, Event::PropertyAdded { id: PropertyId::Channel(_), .. })),
+            "channellist must add channels, got {events:?}"
+        );
+
+        let msg = tsclientlib::InMessage::new(&header, CLIENT_ENTER_VIEW).unwrap();
+        let (events, handled) = book.handle_command(&msg).unwrap();
+        assert!(handled);
+        assert!(
+            events.iter().any(|e| matches!(e, Event::PropertyAdded { id: PropertyId::Client(_), .. })),
+            "cliententerview must add a client, got {events:?}"
+        );
+
+        // The channel list event: 3 channels (2, 4, 6) with the root as
+        // parent for channel 2, children under 2, correctly ordered.
+        let ev = build_channel_list_event(&book);
+        let channels = ev.channels.unwrap();
+        assert_eq!(channels.len(), 3);
+        let ids: Vec<u64> = channels.iter().map(|c| c.id).collect();
+        assert_eq!(ids, vec![2, 4, 6]);
+        let ch4 = channels.iter().find(|c| c.id == 4).unwrap();
+        assert_eq!(ch4.parent_id, 2);
+        assert!(!ch4.has_password);
+        // The user sits in channel 2.
+        let ch2 = channels.iter().find(|c| c.id == 2).unwrap();
+        assert_eq!(ch2.user_count, 1);
+
+        // The user list event: one user with the muted input flag set.
+        let ev = build_user_list_event(&book);
+        let users = ev.users.unwrap();
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0].nickname, "Tester");
+        assert_eq!(users[0].channel_id, 2);
+        assert!(users[0].input_muted);
+        assert!(!users[0].output_muted);
+        assert!(!users[0].away);
     }
 }
