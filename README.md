@@ -8,8 +8,9 @@
 core/                 Rust 功能层（封装 tsclientlib，导出 C ABI）
   include/tomospeak.h   C ABI 契约（Rust 与 C++ 的唯一接口标准）
   src/bin/tscli.rs      无 UI 的协议层测试程序
+  README.md             线程模型、事件映射、tsclientlib 能力缺口清单
 src/                  Qt C++ UI 层
-  bridge/               TsBackend 抽象接口 + MockBackend（假数据）
+  bridge/               TsBackend 抽象接口 + FfiBackend（真实 Rust core）+ MockBackend（假数据）
   ui/                   主窗口、主题加载
   ui/widgets/           自绘控件（FlowLayout / AvatarChip / UserVolumeSlider / GateSlider）
 styles/               app.qss.template（占位符模板）+ theme-light/dark.json
@@ -18,18 +19,24 @@ assets/fonts/         Inter Variable（OFL 许可）
 
 ## 构建运行
 
-依赖：qt6-base、cmake、ninja、rust。
+依赖：qt6-base、cmake、ninja、rust（cargo）、libopus 开发包。当前里程碑 M1（真实协议接入）：
 
 ```sh
-# UI（当前默认使用 MockBackend，无需 Rust）
+# 构建 UI + 自动 cargo build --release Rust core 并静态链接
 cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
 cmake --build build
 ./build/tomospeak
 
-# Rust core（协议层）
+# 仅协议层 / 命令行调试
 cd core && cargo build --release
 ./target/release/tscli --addr ts.example.com:9987 --nick yourname
+
+# 强制使用 MockBackend（无需连接服务器）
+TOMOSPEAK_BACKEND=mock ./build/tomospeak
 ```
+
+CMake 选项 `-DTOMOSPEAK_WITH_CORE=ON|OFF` 控制是否链接 Rust core（默认 ON）。
+`tscli` 也支持 `TOMOSPEAK_TEST_ADDR` / `TOMOSPEAK_TEST_PASSWORD` / `TOMOSPEAK_TEST_NICK` 环境变量。
 
 ## 开发辅助参数
 
@@ -39,11 +46,19 @@ cd core && cargo build --release
 | `--collapsed` | 以折叠侧边栏启动 |
 | `--screenshot <path>` | 启动 2 秒后截图退出（配合 `QT_QPA_PLATFORM=offscreen` 用于离屏检查） |
 
+环境变量：`TOMOSPEAK_AUTOCONNECT_ADDR` / `_NICK` / `_PASSWORD` 可在启动后直接连接（不经过地址输入框、不写历史/配置），用于脚本化联调。
+
 例：`QT_QPA_PLATFORM=offscreen ./build/tomospeak --dark --screenshot /tmp/dark.png`
+
+## 当前状态
+
+- **M1（已完成）**：真实 Rust core 接入——连接/断开、服务器名、频道列表、用户列表、进入频道、昵称/离开/静音、poke、踢人/封禁、建删频道等命令经 C ABI 全链路打通；未实现项（他用户本地音量/静音、MicLevel/talking、身份持久化）见 `core/README.md` 缺口清单。
+- **M2（下一步）**：真实音频采集/播放、Opus、音量门、按键说话；DSP 开关暂为界面占位。
+- **M3**：频道管理、用户组/权限、多身份管理；私聊延后。
 
 ## 架构约定
 
-- **接口契约先行**：`core/include/tomospeak.h` 是唯一接口标准；C++ 侧 `TsBackend`（QObject 接口）镜像它。`MockBackend` 假数据实现与未来的 `FfiBackend`（调 C ABI）可互换，UI 代码零改动。
+- **接口契约先行**：`core/include/tomospeak.h` 是唯一接口标准；C++ 侧 `TsBackend`（QObject 接口）镜像它。`FfiBackend`（调 C ABI）与 `MockBackend`（假数据）可互换，UI 代码零改动。
 - **线程模型**：Rust 事件回调只做序列化并入队；Qt 侧统一在 GUI 线程出队后发信号，UI 线程不直接持有 Rust 对象。
 - **主题**：QSS 不支持变量，`styles/app.qss.template` 用 `@token@` 占位符，`Theme` 类在运行时替换；自绘控件用 `Theme::color(token)` 取色。
 - **事件即时性**：音量门面板实时渲染麦克风电平（`TsEvent_MicLevel`），没有"开始测试"。

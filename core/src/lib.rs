@@ -22,7 +22,7 @@
 #![allow(clippy::missing_safety_doc)]
 
 use std::ffi::{c_char, c_int, c_void, CString};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -120,6 +120,11 @@ pub(crate) struct Inner {
     shutdown: AtomicBool,
     /// True while a connection to a server is established.
     connected: AtomicBool,
+    /// Own client id, cached from the connection task (0 = unknown).
+    own_client: AtomicU64,
+    /// While true, background init (channelsubscribeall) permission errors
+    /// are not surfaced as UI errors. Cleared by the first user command.
+    pub(crate) init_error_grace: AtomicBool,
     /// Command channel to the currently active connection task. `None` while
     /// disconnected. Taking the value out of the mutex also closes the
     /// channel, which makes the connection task exit.
@@ -185,6 +190,8 @@ pub unsafe extern "C" fn ts_core_create(cb: TsEventCallback, userdata: *mut c_vo
         userdata,
         shutdown: AtomicBool::new(false),
         connected: AtomicBool::new(false),
+        own_client: AtomicU64::new(0),
+        init_error_grace: AtomicBool::new(false),
         cmd_tx: Mutex::new(None),
         last_error: Mutex::new(None),
     });
@@ -264,6 +271,8 @@ pub unsafe extern "C" fn ts_connect(
     drop(cmd_tx);
 
     core.inner.set_connected(false);
+    core.inner.own_client.store(0, Ordering::Release);
+    core.inner.init_error_grace.store(false, Ordering::Release);
     let inner = core.inner.clone();
     core.runtime.spawn(events::connection_task(inner, rx, address, nickname, password));
     0
@@ -508,6 +517,17 @@ pub unsafe extern "C" fn ts_ban_user(
         ),
         None => err_no_core(),
     }
+}
+
+/// Own client id, or 0 while unknown / not connected.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_self_id(core: *mut TsCore) -> u64 {
+    core.as_ref()
+        .map(|c| c.inner.own_client.load(Ordering::Acquire))
+        .unwrap_or(0)
 }
 
 /// Get a description of the last error on this core.

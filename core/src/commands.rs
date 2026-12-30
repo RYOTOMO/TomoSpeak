@@ -73,6 +73,8 @@ pub(crate) fn submit(inner: &Arc<Inner>, cmd: Command) -> i32 {
 /// Execute one command on the connection task. Errors are reported to the UI
 /// as `TsEvent_Error`.
 pub(crate) fn execute(con: &mut SyncConnection, inner: &Arc<Inner>, cmd: Command) {
+    // From now on the user is interacting; surface every server error.
+    inner.init_error_grace.store(false, Ordering::Release);
     if let Err(e) = execute_inner(con, cmd) {
         tracing::warn!("Command failed: {e}");
         inner.set_last_error(&e);

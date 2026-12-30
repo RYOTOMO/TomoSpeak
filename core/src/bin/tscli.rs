@@ -118,10 +118,15 @@ struct Args {
 }
 
 fn parse_args() -> Result<Args, String> {
+    let env_nonempty = |key: &str| {
+        std::env::var(key)
+            .ok()
+            .filter(|v| !v.is_empty())
+    };
     let mut args = Args {
-        addr: String::new(),
-        nick: "tscli".to_owned(),
-        password: None,
+        addr: env_nonempty("TOMOSPEAK_TEST_ADDR").unwrap_or_default(),
+        nick: env_nonempty("TOMOSPEAK_TEST_NICK").unwrap_or_else(|| "tscli".to_owned()),
+        password: env_nonempty("TOMOSPEAK_TEST_PASSWORD"),
         log_commands: false,
     };
     let mut it = std::env::args().skip(1);
@@ -144,7 +149,7 @@ fn parse_args() -> Result<Args, String> {
         }
     }
     if args.addr.is_empty() {
-        return Err("missing --addr host[:port]".to_owned());
+        return Err("missing --addr host[:port] (or TOMOSPEAK_TEST_ADDR)".to_owned());
     }
     Ok(args)
 }

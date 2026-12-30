@@ -65,7 +65,7 @@ private:
     void showIdentityPopover();
     void toast(const QString& text);
 
-    MockBackend* m_backend = nullptr;
+    TsBackend* m_backend = nullptr;
 
     /* 顶栏 */
     QLineEdit* m_addressInput = nullptr;

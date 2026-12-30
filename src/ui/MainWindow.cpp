@@ -230,6 +230,9 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_backend, &TsBackend::userListUpdated, this, &MainWindow::rebuildUsers);
     connect(m_backend, &TsBackend::userUpdated, this, &MainWindow::rebuildUsers);
     connect(m_backend, &TsBackend::userLeft, this, &MainWindow::rebuildUsers);
+    /* 自己所在频道可能随用户列表/自身属性更新而变化，同步频道选中态 */
+    connect(m_backend, &TsBackend::userListUpdated, this, &MainWindow::rebuildChannels);
+    connect(m_backend, &TsBackend::userUpdated, this, &MainWindow::rebuildChannels);
     connect(m_backend, &TsBackend::pokeReceived, this, [this](quint64 sender, const QString& text) {
         Q_UNUSED(sender);
         toast(text);

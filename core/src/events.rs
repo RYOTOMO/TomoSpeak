@@ -272,6 +272,11 @@ async fn run_connection(
             item = con.try_next() => match item {
                 Ok(None) => break TaskEnd::StreamEnded,
                 Ok(Some(item)) => {
+                    if let Ok(state) = con.get_state() {
+                        inner
+                            .own_client
+                            .store(state.own_client.0 as u64, Ordering::Release);
+                    }
                     if let Err(msg) = handle_stream_item(&mut con, item, &inner, &mut ever_connected)
                     {
                         inner.set_last_error(&msg);
@@ -521,8 +526,12 @@ fn handle_book_events(
 /// subscribe to all channels so we see every user. tsclientlib also
 /// auto-subscribes to channels created later once it saw our
 /// `channelsubscribeall`.
-fn initialize_server_state(con: &mut SyncConnection, _inner: &Arc<Inner>) {
+fn initialize_server_state(con: &mut SyncConnection, inner: &Arc<Inner>) {
     use tsclientlib::OutCommandExt;
+
+    // Errors caused by these background requests (e.g. a server that denies
+    // channelsubscribeall to guests) must not pop up as UI errors.
+    inner.init_error_grace.store(true, Ordering::Release);
 
     // channellist -topic -flags -voice -limits -icon -secondsempty
     let mut cmd = tsclientlib::messages::c2s::OutChannelListRequestMessage::new();
@@ -561,6 +570,14 @@ fn handle_message_event(msg: tsclientlib::InMessage, inner: &Arc<Inner>) -> Resu
                     } else {
                         format!("Server error: {} ({extra})", err.id)
                     };
+                    // Background init request denied (no user command has
+                    // been issued yet): log it but do not bother the UI.
+                    if inner.init_error_grace.load(Ordering::Acquire)
+                        && err.id == tsclientlib::TsError::PermissionsClientInsufficient
+                    {
+                        tracing::debug!("Ignoring background init error: {msg}");
+                        continue;
+                    }
                     tracing::warn!("{msg}");
                     inner.dispatch(PreparedEvent::text(TsEventKind::Error, msg));
                 }

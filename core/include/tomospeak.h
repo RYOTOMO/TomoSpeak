@@ -111,6 +111,8 @@ int ts_kick_user(TsCore* core, uint64_t client_id, const char* reason);
 int ts_ban_user(TsCore* core, uint64_t client_id, const char* reason);
 
 /* Queries ---------------------------------------------------------------*/
+/* Own client id (0 while unknown / not connected). */
+uint64_t    ts_self_id(TsCore* core);
 const char* ts_last_error(TsCore* core);
 
 #ifdef __cplusplus

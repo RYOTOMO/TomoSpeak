@@ -76,6 +76,8 @@ void FfiBackend::drain() {
         case TsEvent_Connected:
             m_connected = true;
             m_serverName = p.text;
+            if (m_core)
+                m_selfId = ts_self_id(m_core);
             emit connected(p.text.isEmpty() ? QStringLiteral("服务器") : p.text);
             break;
         case TsEvent_ConnectFailed:
@@ -98,13 +100,17 @@ void FfiBackend::drain() {
         case TsEvent_UserListUpdated:
             if (!p.users.isEmpty())
                 m_users = p.users;
+            syncSelf();
             emit userListUpdated();
             break;
         case TsEvent_UserUpdated:
+            if (p.users.isEmpty())
+                break;
             for (auto& u : m_users)
-                if (u.id == p.users.value(0).id)
-                    u = p.users.value(0);
-            emit userUpdated(p.users.value(0));
+                if (u.id == p.users.first().id)
+                    u = p.users.first();
+            syncSelf();
+            emit userUpdated(p.users.first());
             break;
         case TsEvent_UserLeft:
             for (int i = 0; i < m_users.size(); ++i)
@@ -131,6 +137,20 @@ void FfiBackend::drain() {
     }
 }
 
+/* 从 C ABI 同步自己的 client id，并从用户列表推导当前频道 */
+void FfiBackend::syncSelf() {
+    if (m_core)
+        m_selfId = ts_self_id(m_core);
+    if (m_selfId == 0)
+        return;
+    for (const auto& u : m_users) {
+        if (u.id == m_selfId) {
+            m_currentChannel = u.channelId;
+            break;
+        }
+    }
+}
+
 /* ---- 命令下行 ---- */
 
 void FfiBackend::connectToServer(const QString& address, const QString& nickname,
@@ -139,6 +159,12 @@ void FfiBackend::connectToServer(const QString& address, const QString& nickname
         emit errorOccurred(QStringLiteral("core 未加载"));
         return;
     }
+    m_connected = false;
+    m_serverName.clear();
+    m_channels.clear();
+    m_users.clear();
+    m_currentChannel = 0;
+    m_selfId = 0;
     const QByteArray addr = address.toUtf8();
     const QByteArray nick = nickname.toUtf8();
     const QByteArray pw = password.toUtf8();

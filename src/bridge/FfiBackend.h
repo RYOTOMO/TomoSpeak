@@ -58,6 +58,7 @@ private:
     };
     static void onEvent(const TsEvent* e, void* userdata);
     void drain();
+    void syncSelf();
 
     TsCore* m_core = nullptr;
     QMutex m_mutex;
@@ -72,3 +73,5 @@ private:
     QStringList m_inputDevices{QStringLiteral("default")};
     QStringList m_outputDevices{QStringLiteral("default")};
 };
+
+#endif /* TOMOSPEAK_WITH_CORE */

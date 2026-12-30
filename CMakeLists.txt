@@ -9,7 +9,7 @@ set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
-option(TOMOSPEAK_WITH_CORE "链接 Rust core（需要 cargo）" OFF)
+option(TOMOSPEAK_WITH_CORE "链接 Rust core（需要 cargo）" ON)
 
 add_executable(tomospeak
     src/main.cpp
@@ -46,7 +46,7 @@ if(TOMOSPEAK_WITH_CORE)
     )
     add_dependencies(tomospeak_core core_build)
     target_compile_definitions(tomospeak PRIVATE TOMOSPEAK_WITH_CORE=1)
-    target_link_libraries(tomospeak PRIVATE tomospeak_core pthread dl m)
+    target_link_libraries(tomospeak PRIVATE tomospeak_core opus pthread dl m)
 endif()
 
 target_include_directories(tomospeak PRIVATE
