@@ -101,14 +101,16 @@
 | `#LevelMeter` | QWidget / QProgressBar | 高 6px、圆角 3px、底色 `surface1`、chunk `success` |
 | `#DeviceCombo` | QComboBox | 高 36px、圆角 10px，下拉视图圆角 10px |
 | `#MuteToggle` | QPushButton（可勾选） | 高 34px、圆角 10px；`:checked` accent 底 + base 字 |
-| `#ChannelChip` | QPushButton | 高 34px、圆角 10px；`:checked` accent 底 + base 字 |
+| `#ChannelChip` | QPushButton | 高 34px、圆角 10px；未选中低对比 `mantle` 底、hover `crust`；`:checked` accent 底 + base 字 |
 | `#AudioPanel` | QWidget | `base` 底、1px `border`、圆角 14px、padding 12px |
-| `#DspCheck` | QCheckBox | 18px 圆角 5px 指示器；checked accent；focus 2px accent 外框 |
+| `#DspCheck` | QCheckBox | 14px 圆角 6px 指示器；checked accent 实心底；focus 2px accent 外框 |
+| `QSpinBox` | QSpinBox | 高 34px、圆角 10px，上下按钮 20px 宽，箭头图标见 `styles/icons/` |
 | `#PttButton` | QPushButton（可勾选） | 高 40px、圆角 12px；`:checked` accent 底 + base 字 |
 | `#IdentityButton` | QPushButton（圆形） | 36×36、圆角 18px、accent 底 + base 字 |
 | `#IdentityPopover` | QWidget 弹层 | `base` 底、1px `border`、圆角 14px、padding 14px |
 | `#TsMenu` + `QMenu` | QMenu | 圆角 12px、padding 8px；item 高 32px、圆角 8px、hover `crust`；separator 用 `border` 色 |
 | `#NicknameInput` | QLineEdit | 高 36px、圆角 10px、字号 13px |
+| 通用 | `QScrollArea` | 默认透明视口；`#ChannelArea` 保留 `base` 卡片底与 1px `border` |
 | 通用 | `QToolTip` | 圆角 8px、12.5px 字、反色配色 |
 | 通用 | `QScrollBar`（横/竖） | 6px 宽、圆角 3px 拇指、无箭头按钮、透明轨道 |
 | 通用 | `QSlider` | groove 4px、sub-page accent、add-page surface1、handle 14px 圆形 accent |
