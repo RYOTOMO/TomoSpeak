@@ -3,6 +3,9 @@
 #include "ui/widgets/FlowLayout.h"
 #include "ui/widgets/AvatarChip.h"
 #include "ui/widgets/UserVolumeSlider.h"
+#ifdef TOMOSPEAK_WITH_CORE
+#include "bridge/FfiBackend.h"
+#endif
 #include <QApplication>
 #include <QCloseEvent>
 #include <QHBoxLayout>
@@ -124,7 +127,15 @@ MainWindow::MainWindow(QWidget* parent)
     resize(1080, 720);
     setObjectName(QStringLiteral("TomospeakWindow"));
 
+#ifdef TOMOSPEAK_WITH_CORE
+    /* 默认 FfiBackend；TOMOSPEAK_BACKEND=mock 时强制假数据 */
+    if (qEnvironmentVariable("TOMOSPEAK_BACKEND") != QStringLiteral("mock"))
+        m_backend = new FfiBackend(this);
+    else
+        m_backend = new MockBackend(this);
+#else
     m_backend = new MockBackend(this);
+#endif
 
     auto* central = new QWidget(this);
     central->setObjectName(QStringLiteral("CentralArea"));

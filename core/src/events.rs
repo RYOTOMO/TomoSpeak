@@ -167,6 +167,9 @@ enum TaskEnd {
     CoreDropped,
     /// We sent a disconnect and the server acknowledged it.
     DisconnectedByUs,
+    /// The user disconnected while the connection was still being
+    /// established, the attempt was aborted.
+    ConnectCancelled,
     /// The event stream ended without us asking for it.
     StreamEnded,
     /// A terminal error (message is the description).
@@ -229,18 +232,27 @@ async fn run_connection(
                 Some(Command::Disconnect) => {
                     if !disconnecting {
                         disconnecting = true;
-                        match con.disconnect(DisconnectOptions::new()
-                            .reason(Reason::Clientdisconnect))
-                        {
-                            Ok(()) => {
-                                disconnect_deadline = Some(
-                                    tokio::time::Instant::now() + DISCONNECT_TIMEOUT);
+                        if con.get_state().is_ok() {
+                            match con.disconnect(
+                                DisconnectOptions::new().reason(Reason::Clientdisconnect),
+                            ) {
+                                Ok(()) => {
+                                    // Give the server time to acknowledge the
+                                    // disconnect, then tear down regardless.
+                                    disconnect_deadline = Some(
+                                        tokio::time::Instant::now() + DISCONNECT_TIMEOUT,
+                                    );
+                                }
+                                Err(e) => {
+                                    let msg = format!("Failed to disconnect: {e}");
+                                    inner.set_last_error(&msg);
+                                    break TaskEnd::Failed(msg);
+                                }
                             }
-                            Err(e) => {
-                                let msg = format!("Failed to disconnect: {e}");
-                                inner.set_last_error(&msg);
-                                break TaskEnd::Failed(msg);
-                            }
+                        } else {
+                            // Not established yet: nothing to send, abort the
+                            // connection attempt directly.
+                            break TaskEnd::ConnectCancelled;
                         }
                     }
                 }
@@ -274,6 +286,7 @@ async fn run_connection(
         // Shutting down: no more events, the callback might be gone.
         TaskEnd::CoreDropped => return,
         TaskEnd::DisconnectedByUs => "disconnect requested".to_owned(),
+        TaskEnd::ConnectCancelled => "connect attempt cancelled".to_owned(),
         TaskEnd::StreamEnded => "connection closed by server".to_owned(),
         TaskEnd::Failed(msg) => msg,
     };

@@ -9,6 +9,8 @@ set(CMAKE_AUTORCC ON)
 
 find_package(Qt6 REQUIRED COMPONENTS Widgets)
 
+option(TOMOSPEAK_WITH_CORE "链接 Rust core（需要 cargo）" OFF)
+
 add_executable(tomospeak
     src/main.cpp
     src/ui/Theme.h
@@ -18,6 +20,8 @@ add_executable(tomospeak
     src/bridge/TsBackend.h
     src/bridge/MockBackend.h
     src/bridge/MockBackend.cpp
+    src/bridge/FfiBackend.h
+    src/bridge/FfiBackend.cpp
     src/ui/widgets/FlowLayout.h
     src/ui/widgets/FlowLayout.cpp
     src/ui/widgets/AvatarChip.h
@@ -27,6 +31,23 @@ add_executable(tomospeak
     src/ui/widgets/GateSlider.h
     src/ui/widgets/GateSlider.cpp
 )
+
+if(TOMOSPEAK_WITH_CORE)
+    find_program(CARGO_EXECUTABLE cargo REQUIRED)
+    add_custom_target(core_build
+        COMMAND ${CARGO_EXECUTABLE} build --release
+        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/core
+        COMMENT "cargo build --release (tomospeak_core)"
+        VERBATIM
+    )
+    add_library(tomospeak_core STATIC IMPORTED GLOBAL)
+    set_target_properties(tomospeak_core PROPERTIES
+        IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a
+    )
+    add_dependencies(tomospeak_core core_build)
+    target_compile_definitions(tomospeak PRIVATE TOMOSPEAK_WITH_CORE=1)
+    target_link_libraries(tomospeak PRIVATE tomospeak_core pthread dl m)
+endif()
 
 target_include_directories(tomospeak PRIVATE
     ${CMAKE_CURRENT_SOURCE_DIR}/src
