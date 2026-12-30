@@ -234,7 +234,8 @@ MainWindow::MainWindow(QWidget* parent)
 
     /* 默认服务器自动连接 */
     const int di = defaultIndex();
-    if (di >= 0 && m_settings.value(QStringLiteral("behavior/autoConnect"), true).toBool()) {
+    if (di >= 0 && !m_history[di].address.isEmpty() &&
+        m_settings.value(QStringLiteral("behavior/autoConnect"), true).toBool()) {
         const QString addr = m_history[di].address;
         const QString pw = m_history[di].password;
         QTimer::singleShot(300, this, [this, addr, pw] {
@@ -254,6 +255,8 @@ void MainWindow::loadSettings() {
         const QJsonObject o = v.toObject();
         ServerEntry e;
         e.address = o.value(QStringLiteral("address")).toString();
+        if (e.address.isEmpty())
+            continue; /* 过滤空地址脏数据 */
         e.password = o.value(QStringLiteral("password")).toString();
         e.serverName = o.value(QStringLiteral("serverName")).toString();
         e.isDefault = o.value(QStringLiteral("isDefault")).toBool();
@@ -295,6 +298,8 @@ void MainWindow::setDefaultServer(int index) {
 }
 
 void MainWindow::rememberConnected(const QString& address) {
+    if (address.isEmpty())
+        return; /* 空地址不入历史 */
     for (int i = 0; i < m_history.size(); ++i) {
         if (m_history[i].address == address)
             return; /* 已存在，不重复记录 */

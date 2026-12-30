@@ -11,5 +11,5 @@ OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
 $CC -Wall -Wextra -Iinclude tests/cabi/main.c target/debug/libtomospeak_core.a \
-    -lpthread -ldl -lm -o "$OUT/cabi_test"
+    -lopus -lpthread -ldl -lm -o "$OUT/cabi_test"
 "$OUT/cabi_test"
