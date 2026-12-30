@@ -58,6 +58,11 @@ impl PreparedEvent {
         Self { text: Some(text.into()), ..Self::simple(kind) }
     }
 
+    /// A live microphone level report (0..1).
+    pub(crate) fn mic_level(level: f32) -> Self {
+        Self { level, ..Self::simple(TsEventKind::MicLevel) }
+    }
+
     fn text_id(kind: TsEventKind, text: impl Into<String>, target_id: u64) -> Self {
         Self { target_id, ..Self::text(kind, text) }
     }
@@ -267,6 +272,12 @@ async fn run_connection(
                         }
                     }
                 }
+                Some(Command::SendAudio(packet)) => {
+                    // From the audio engine: not a user command, so do not
+                    // touch the init-error grace period and never report
+                    // errors (packets are dropped when not connected).
+                    let _ = con.send_audio(packet);
+                }
                 Some(cmd) => commands::execute(&mut con, &inner, cmd),
             },
             item = con.try_next() => match item {
@@ -296,7 +307,12 @@ async fn run_connection(
     // We are done: mark us disconnected and release the command channel so
     // FFI calls report "not connected" and a new `ts_connect` can start.
     inner.set_connected(false);
+    inner.own_client.store(0, Ordering::Release);
     drop(inner.cmd_tx.lock().unwrap().take());
+    // Clear stale talkers/playback state from the audio engine.
+    if let Some(engine) = inner.audio() {
+        engine.reset_mixer();
+    }
 
     let reason = match end {
         // Shutting down: no more events, the callback might be gone.
@@ -346,8 +362,36 @@ fn handle_stream_item(
             Ok(())
         }
         SyncStreamItem::IdentityLevelIncreased => Ok(()),
-        // Audio packets: handled in a later phase, see README "API gaps".
-        SyncStreamItem::Audio(_) => Ok(()),
+        // Audio packets: feed them into the shared mixer for playback.
+        SyncStreamItem::Audio(packet) => {
+            let sender = match packet.data().data() {
+                tsproto_packets::packets::AudioData::S2C { from, .. }
+                | tsproto_packets::packets::AudioData::S2CWhisper { from, .. } => ClientId(*from),
+                // `SyncStreamItem::Audio` only carries S2C packets.
+                other => {
+                    tracing::debug!(?other, "Ignoring non-S2C audio packet");
+                    return Ok(());
+                }
+            };
+            let Some(engine) = inner.audio() else { return Ok(()) };
+            // Read the user's gain before locking the mixer (lock ordering).
+            let gain = engine.gain_for(sender.0 as u64);
+            let mut handler = match engine.mixer().lock() {
+                Ok(h) => h,
+                Err(_) => return Ok(()),
+            };
+            match handler.handle_packet(sender, packet) {
+                // A new queue was created: apply the stored per-user volume.
+                Ok(Some(id)) => {
+                    if let Some(queue) = handler.get_mut_queues().get_mut(&id) {
+                        queue.volume = gain;
+                    }
+                }
+                Ok(None) => {}
+                Err(e) => tracing::debug!("Failed to handle audio packet: {e}"),
+            }
+            Ok(())
+        }
         SyncStreamItem::AudioChange(change) => {
             tracing::debug!("Audio change: {change:?}");
             Ok(())

@@ -19,7 +19,7 @@ assets/fonts/         Inter Variable（OFL 许可）
 
 ## 构建运行
 
-依赖：qt6-base、cmake、ninja、rust（cargo）、libopus 开发包。当前里程碑 M1（真实协议接入）：
+依赖：qt6-base、cmake、ninja、rust（cargo）、libopus、libpulse 与 ALSA 开发包。当前里程碑 M2（真实协议 + 真实音频）：
 
 ```sh
 # 构建 UI + 自动 cargo build --release Rust core 并静态链接
@@ -52,9 +52,9 @@ CMake 选项 `-DTOMOSPEAK_WITH_CORE=ON|OFF` 控制是否链接 Rust core（默�
 
 ## 当前状态
 
-- **M1（已完成）**：真实 Rust core 接入——连接/断开、服务器名、频道列表、用户列表、进入频道、昵称/离开/静音、poke、踢人/封禁、建删频道等命令经 C ABI 全链路打通；未实现项（他用户本地音量/静音、MicLevel/talking、身份持久化）见 `core/README.md` 缺口清单。
-- **M2（下一步）**：真实音频采集/播放、Opus、音量门、按键说话；DSP 开关暂为界面占位。
-- **M3**：频道管理、用户组/权限、多身份管理；私聊延后。
+- **M1（已完成）**：真实 Rust core 接入——连接/断开、服务器名、频道列表、用户列表、进入频道、昵称/离开/静音、poke、踢人/封禁、建删频道等命令经 C ABI 全链路打通。
+- **M2（已完成）**：真实音频——cpal 采集/播放（优先 PulseAudio，失败回退 ALSA/默认设备）、格式与采样率自动转换（44.1/48 kHz、f32/i16/u16、声道映射）、Opus 编解码、音量门（阈值 dBFS，实时 MicLevel 25 Hz）、按住 F8 按键说话（应用窗口聚焦内有效）、他用户本地音量/静音生效；DSP 开关仍为界面占位。详见 `core/README.md` 的 Audio (M2) 章节。
+- **M3（下一步）**：频道管理、用户组/权限、多身份管理；私聊延后。
 
 ## 架构约定
 

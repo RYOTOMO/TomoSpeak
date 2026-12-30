@@ -46,7 +46,7 @@ if(TOMOSPEAK_WITH_CORE)
     )
     add_dependencies(tomospeak_core core_build)
     target_compile_definitions(tomospeak PRIVATE TOMOSPEAK_WITH_CORE=1)
-    target_link_libraries(tomospeak PRIVATE tomospeak_core opus pthread dl m)
+    target_link_libraries(tomospeak PRIVATE tomospeak_core opus pulse asound pthread dl m)
 endif()
 
 target_include_directories(tomospeak PRIVATE

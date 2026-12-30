@@ -26,6 +26,9 @@ public:
     QStringList outputDevices() const override { return m_outputDevices; }
     void setInputDevice(const QString& device) override { m_inputDevice = device; }
     void setOutputDevice(const QString& device) override { m_outputDevice = device; }
+    void setGateThresholdDb(float db) override { m_gateDb = db; }
+    void setPttEnabled(bool enabled) override { m_pttEnabled = enabled; }
+    void setPttPressed(bool pressed) override { m_pttPressed = pressed; }
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }
@@ -67,4 +70,7 @@ private:
     QString m_outputDevice;
     bool m_inputMuted = false;
     bool m_outputMuted = false;
+    float m_gateDb = -30.f;
+    bool m_pttEnabled = false;
+    bool m_pttPressed = false;
 };

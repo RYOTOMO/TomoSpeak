@@ -1,7 +1,7 @@
 # tomospeak core — Rust feature layer
 
 This crate implements the Rust feature layer of the tomospeak TeamSpeak
-client. It exports the C ABI declared in `../include/tomospeak.h` as a static
+client. It exports the C ABI declared in `include/tomospeak.h` as a static
 library (`libtomospeak_core.a`) which the Qt Widgets UI (`src/`) links
 against. It builds on top of [`tsclientlib`](https://github.com/ReSpeak/tsclientlib)
 (git master).
@@ -51,6 +51,12 @@ ts_cb(&event, userdata) ◄─────────────────�
 * **State**: `connected` is an atomic; the command channel sender lives in a
   mutex (taken out when a connection ends so FFI calls fail fast with
   "not connected"); `ts_last_error` is a mutex-guarded `CString`.
+* **Audio thread**: one dedicated `tomospeak-audio` maintenance thread owns
+  both cpal streams (cpal streams are `!Send`, so they never leave this
+  thread). `ts_core_destroy` signals it to stop, drops the streams and joins
+  it *before* the tokio runtime is shut down, so no audio callback can fire
+  after destruction. Capture and playback run independently of the
+  connection state, so the mic meter works while disconnected.
 
 ## Error handling semantics (important for the UI)
 
@@ -83,28 +89,34 @@ List events are emitted once per event batch (the initial
 channellist/clientslist burst produces one `ChannelListUpdated` and one
 `UserListUpdated`, not one per entry).
 
-Not mapped yet (needs the audio phase, see gaps below): `MicLevel`,
-`talking` (always `false` for now).
+Audio & voice:
+
+| source | tomospeak |
+| --- | --- |
+| capture frame RMS (every 2nd 20 ms frame = 25 Hz) | `MicLevel` (`level` = 0..1 mapped from -50..0 dBFS), emitted even while disconnected |
+| capture gate open (20 ms Opus frame) | `tsclientlib` `C2S` Opus voice packet sent through `Command::SendAudio` |
+| capture gate closed after speaking | empty Opus packet (end of speech) |
+| `SyncStreamItem::Audio` (S2C / S2CWhisper) | pushed into `AudioHandler<ClientId>`, decoded and mixed |
+| playback callback | mixer (48 kHz stereo) → per-user gain/mute → resampler → device format/channels |
+
+Not mapped yet: `talking` (always `false` for now).
 
 ## tsclientlib API gaps / follow-ups
 
 tsclientlib master (0.2, unreleased) is used as a git dependency; its API can
 still change. Things this crate deliberately does not implement yet:
 
-1. **`ts_set_user_volume`** — per-user playback volume has no protocol
-   support at all; it is a purely local (client side) audio concern.
-   tsclientlib offers nothing here; it must be applied in the audio output
-   stage (`tsclientlib::audio`/`AudioHandler`, voice decoding) that is
-   planned for a later phase. Currently returns an error
-   ("not implemented yet").
-2. **`ts_mute_user`** — the TS3 protocol has a client-side `clientmute`
-   command, but it is **not implemented in tsclientlib** (not in the c2s
-   message declarations, `utils/tsproto-structs/declarations/Messages.toml`).
-   Until then the mute list has to be maintained locally and applied by the
-   audio stage. Currently returns an error ("not implemented yet").
-3. **`MicLevel` / `talking`** — voice activity and input level need the audio
-   stage (`StreamItem::Audio`, `AudioHandler`, cpal input). The enum values
-   exist and are reserved; no events are emitted yet.
+1. **`ts_set_user_volume` / `ts_mute_user`** — implemented locally in the
+   audio engine (M2): volume is a gain of `10^(db/20)` clamped to
+   -60..+30 dB, mute is volume 0. Both work while disconnected, return 0 for
+   a valid core, are applied when a talker's queue is created and re-applied
+   on every gain change. There is no server-side protocol for this.
+2. **`MicLevel` / `talking`** — `MicLevel` is implemented (25 Hz, 0..1 mapped
+   from -50..0 dBFS, emitted regardless of connection state). `talking` is
+   still always `false`; wiring the per-user voice activity flag into
+   `UserUpdated` is left for a later phase.
+3. **DSP UI switches** — the Qt UI's DSP toggles/placeholders have no
+   protocol counterpart in this core yet.
 4. **Identity persistence** — a fresh identity is generated per connection.
    Saving/loading identities (so the server recognises the user) is planned
    for a later phase (`ConnectOptions::identity`).
@@ -121,6 +133,42 @@ still change. Things this crate deliberately does not implement yet:
      answer parses into; modern servers answer with `cpid` and full
      attributes when asked with flags (verified against real server data in
      the `channellist_and_clients_reach_the_ts_events` test).
+
+## Audio (M2)
+
+* **Capture**: the cpal input stream is chosen by `pick_config`: preferred
+  format is 48 kHz / `f32` with mono; if the device does not support it the
+  nearest 48 kHz rate is tried, otherwise the device's default config is
+  used. Supported sample formats are `f32`, `f64`, `i8`, `i16`, `i32`, `i64`,
+  `u8`, `u16`, `u32`, `u64`. Channels are downmixed to mono, resampled to
+  48 kHz with a linear resampler that carries phase across callbacks, and
+  split into 20 ms frames (960 samples). Each frame's RMS is converted to
+  dBFS; every second frame emits `TsEvent_MicLevel` (25 Hz, 0..1 mapped from
+  -50..0 dBFS). A frame is Opus-encoded and sent only while level >= gate
+  threshold, not input-muted, and (if PTT is enabled) PTT is pressed. The
+  gate threshold is clamped to -50..+50 dBFS.
+* **Playback**: incoming voice packets from the connection task are fed into
+  `tsclientlib::audio::AudioHandler<ClientId>` under one mutex. The output
+  callback pulls 20 ms stereo 48 kHz blocks from the mixer, applies per-user
+  gain/mute (gain is computed as `10^(db/20)`, clamped to -60..+30 dB, mute =
+  0), resamples to the device rate with another phase-carrying converter,
+  maps to 1/2/N device channels and writes the device sample format. Local
+  output mute zeroes the callback output (and is also sent to the server as
+  `clientupdate` when connected). On disconnect the mixer is reset.
+* **Devices**: `ts_audio_input_devices` / `ts_audio_output_devices` return
+  `'\n'`-separated display names (default device first, no duplicates,
+  empty string when none). Names are valid until the next call on the same
+  core. `ts_set_audio_*_device(NULL/"")` selects the default, a matching
+  display name selects that device, and an unknown name returns non-zero with
+  `ts_last_error()`. Opening/restarting streams happens on the maintenance
+  thread; failures are logged and retried every 500 ms, never panicking.
+* **Host selection**: the default cpal host is used when it has devices,
+  otherwise the first host from `available_hosts()` with devices (on WSLg
+  this picks PulseAudio; note cpal streams are kept on the one audio thread
+  because they are `!Send`).
+* **Self-mute**: `ts_set_input_mute` / `ts_set_output_mute` always update
+  the local audio flags immediately (so they work disconnected) and also send
+  the corresponding `clientupdate` command when connected.
 
 ## ABI notes after M1 integration
 
@@ -159,12 +207,14 @@ The C++ side links against `libtomospeak_core.a` plus the native libraries
 the Rust deps pull in — at least:
 
 ```sh
--ltomospeak_core -lopus -lpthread -ldl -lm
+-ltomospeak_core -lopus -lpulse -lasound -lpthread -ldl -lm
 ```
 
 (And `openssl`/system TLS libraries, depending on the reqwest TLS backend
 enabled in tsclientlib; run `cargo build` once and check
-`cargo:rustc-link-lib` notes if the linker complains.)
+`cargo:rustc-link-lib` notes if the linker complains. On systems without
+PulseAudio/ALSA dev packages the cpal backend needs the corresponding system
+audio library; `tests/cabi/run.sh` uses `pkg-config --libs libpulse alsa`.)
 
 Debug knob: set `TS_TOMOSPEAK_LOG_COMMANDS=1` before connecting to dump all
 protocol commands through the tracing logger.
@@ -175,7 +225,8 @@ protocol commands through the tracing logger.
 
 ```sh
 cargo build --bin tscli
-./target/debug/tscli --addr host[:port] [--nick xxx] [--password xxx]
+./target/debug/tscli --addr host[:port] [--nick xxx] [--password xxx] [--log-commands]
+./target/debug/tscli --audio-probe   # no connection: lists devices, prints MicLevel for ~2 s
 ```
 
 Every event is printed to stdout, e.g.
@@ -202,6 +253,8 @@ create <name>           create a channel in the root
 delete <channel_id>     delete a channel
 mute / unmute           toggle your own input mute
 away / back             set/clear away
+volume <id> <db>        local playback volume of one user (-60..+30 dB)
+muteuser <id>           locally mute one user (volume 0)
 kick <id> [reason]      kick a user from the server
 quit                    disconnect and exit
 help                    list commands
@@ -217,11 +270,17 @@ itself only uses `tracing` macros.
   list incl. cycle handling), `PropertyId` classification/id extraction, a
   full pipeline test which feeds real `initserver` + `channellist` +
   `cliententerview` wire packets through tsclientlib's book and checks the
-  produced `TsChannel`/`TsUser` data, and the `channellist` flag
-  serialization.
+  produced `TsChannel`/`TsUser` data, the `channellist` flag serialization,
+  dBFS/level mapping, gate/PTT/mute logic, per-user gain clamps, sample
+  format conversions (f32/i16/u16/i32/u32), the phase-preserving linear
+  resampler (split callbacks == one callback, down/up-sampling), and an
+  offline Opus encode → wire packet → `AudioHandler` decode loopback that
+  must be non-silent (no audio hardware needed).
 * `tests/cabi/run.sh` — compiles a C program against the real header and the
   built static library: layout static asserts, symbol availability, error
-  paths without a connection, NULL-safety.
+  paths without a connection, local volume/mute return values, device list
+  lifetime/empty-list contract, unknown-device errors, gate/PTT setters and
+  NULL-safety.
 * Live smoke test (needs a server, was run successfully against
   `voice.teamspeak.com:9987` — the official public test server):
   `./target/debug/tscli --addr voice.teamspeak.com:9987 --nick tscli-test`.

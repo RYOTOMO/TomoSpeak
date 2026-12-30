@@ -23,15 +23,17 @@
 
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
 use tsclientlib::{ChannelId, ClientId};
 
+mod audio;
 mod commands;
 mod events;
 
+use audio::AudioEngine;
 use commands::Command;
 
 /// The event callback type from `include/tomospeak.h`.
@@ -131,6 +133,14 @@ pub(crate) struct Inner {
     cmd_tx: Mutex<Option<mpsc::UnboundedSender<Command>>>,
     /// Description of the last error, returned by `ts_last_error`.
     last_error: Mutex<Option<CString>>,
+    /// The audio engine (capture/playback), created right after the core.
+    /// Set once through this `OnceLock` (the engine holds a weak back
+    /// reference to the core).
+    audio: OnceLock<Arc<AudioEngine>>,
+    /// Cached device lists for the FFI (stable pointers until the next call
+    /// on the same core, per direction).
+    input_devices: Mutex<CString>,
+    output_devices: Mutex<CString>,
 }
 
 // The raw callback pointers are only dereferenced on the connection task, and
@@ -142,6 +152,9 @@ impl Inner {
     pub(crate) fn set_connected(&self, connected: bool) {
         self.connected.store(connected, Ordering::Release);
     }
+
+    /// The audio engine, if it was created.
+    pub(crate) fn audio(&self) -> Option<&Arc<AudioEngine>> { self.audio.get() }
 
     pub(crate) fn set_last_error(&self, msg: impl AsRef<str>) {
         let msg = msg.as_ref();
@@ -194,7 +207,14 @@ pub unsafe extern "C" fn ts_core_create(cb: TsEventCallback, userdata: *mut c_vo
         init_error_grace: AtomicBool::new(false),
         cmd_tx: Mutex::new(None),
         last_error: Mutex::new(None),
+        audio: OnceLock::new(),
+        input_devices: Mutex::new(CString::default()),
+        output_devices: Mutex::new(CString::default()),
     });
+    // Start the audio engine (capture runs immediately so the mic meter works
+    // before/without a connection). The core stays usable if it fails.
+    let engine = AudioEngine::new(&inner);
+    let _ = inner.audio.set(Arc::new(engine));
     Box::into_raw(Box::new(TsCore { runtime, inner }))
 }
 
@@ -213,6 +233,11 @@ pub unsafe extern "C" fn ts_core_destroy(core: *mut TsCore) {
     // Close the command channel: the connection task exits its loop as soon as
     // it observes the closed channel (or gets aborted during shutdown).
     drop(core.inner.cmd_tx.lock().unwrap().take());
+    // Stop the audio engine and join its threads before the runtime goes down
+    // so no callback/packet can fire afterwards.
+    if let Some(engine) = core.inner.audio() {
+        engine.shutdown();
+    }
     // Give the connection task a moment to shut down gracefully (e.g. finish
     // writing the current event), then force it down.
     core.runtime.shutdown_timeout(Duration::from_secs(2));
@@ -230,6 +255,15 @@ fn str_or_empty(ptr: *const c_char) -> String {
             .to_string_lossy()
             .into_owned()
     }
+}
+
+/// `None` for NULL/empty, `Some(name)` otherwise.
+fn str_or_opt(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        return None;
+    }
+    let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
+    if s.is_empty() { None } else { Some(s) }
 }
 
 /// Start connecting to `address` ("host[:port]").
@@ -301,20 +335,38 @@ pub unsafe extern "C" fn ts_is_connected(core: *mut TsCore) -> bool {
 // FFI: everything else forwards into the command channel
 // ---------------------------------------------------------------------------
 
+/// Toggle the local microphone mute.
+///
+/// Always updates the local audio state (gates transmission), and sends the
+/// `clientupdate` to the server when connected.
+///
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_set_input_mute(core: *mut TsCore, muted: bool) {
-    if let Some(core) = core.as_ref() {
+    let Some(core) = core.as_ref() else { return };
+    if let Some(engine) = core.inner.audio() {
+        engine.set_input_muted(muted);
+    }
+    if core.inner.connected.load(Ordering::Acquire) {
         let _ = commands::submit(&core.inner, Command::InputMuted(muted));
     }
 }
 
+/// Toggle the local output mute.
+///
+/// Always updates the local audio state (zeroes playback), and sends the
+/// `clientupdate` to the server when connected.
+///
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_set_output_mute(core: *mut TsCore, muted: bool) {
-    if let Some(core) = core.as_ref() {
+    let Some(core) = core.as_ref() else { return };
+    if let Some(engine) = core.inner.audio() {
+        engine.set_output_muted(muted);
+    }
+    if core.inner.connected.load(Ordering::Acquire) {
         let _ = commands::submit(&core.inner, Command::OutputMuted(muted));
     }
 }
@@ -449,38 +501,38 @@ pub unsafe extern "C" fn ts_poke(core: *mut TsCore, client_id: u64) -> c_int {
     }
 }
 
-/// Local (client side only) volume adjustment for one user, in dB.
+/// Local (client side only) playback volume for one user, in dB
+/// (`pow(10, db/20)`, clamped to -60..+30 dB).
 ///
-/// Not implemented yet: this needs the audio output stage which is scheduled
-/// for a later phase. See README.md ("API gaps").
+/// Works even when disconnected: the setting is stored and applied to future
+/// playback queues. Always returns 0.
 ///
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
-pub unsafe extern "C" fn ts_set_user_volume(
-    core: *mut TsCore,
-    client_id: u64,
-    _db: f32,
-) -> c_int {
-    match core.as_ref() {
-        Some(core) => commands::submit(&core.inner, Command::SetUserVolume(ClientId(client_id as u16))),
+pub unsafe extern "C" fn ts_set_user_volume(core: *mut TsCore, client_id: u64, db: f32) -> c_int {
+    match core.as_ref().and_then(|c| c.inner.audio().cloned()) {
+        Some(engine) => {
+            engine.set_user_volume(client_id, db);
+            0
+        }
         None => err_no_core(),
     }
 }
 
-/// Locally mute another user.
+/// Locally mute another user's playback (volume 0).
 ///
-/// Not implemented yet, see `ts_set_user_volume`.
+/// Works even when disconnected, like `ts_set_user_volume`. Always returns 0.
 ///
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_mute_user(core: *mut TsCore, client_id: u64, muted: bool) -> c_int {
-    match core.as_ref() {
-        Some(core) => commands::submit(
-            &core.inner,
-            Command::MuteUser { id: ClientId(client_id as u16), muted },
-        ),
+    match core.as_ref().and_then(|c| c.inner.audio().cloned()) {
+        Some(engine) => {
+            engine.set_user_muted(client_id, muted);
+            0
+        }
         None => err_no_core(),
     }
 }
@@ -516,6 +568,138 @@ pub unsafe extern "C" fn ts_ban_user(
             Command::BanUser { id: ClientId(client_id as u16), reason: str_or_empty(reason) },
         ),
         None => err_no_core(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FFI: audio (M2)
+// ---------------------------------------------------------------------------
+
+/// Device list helper: compute, cache and return a stable pointer.
+fn device_list_ptr(core: &TsCore, input: bool) -> *const c_char {
+    let list = match core.inner.audio() {
+        Some(engine) => engine.device_list(input),
+        None => String::new(),
+    };
+    let cleaned: String = list.chars().filter(|&c| c != '\0').collect();
+    let cstr = CString::new(cleaned).unwrap_or_default();
+    let cache = if input { &core.inner.input_devices } else { &core.inner.output_devices };
+    let mut guard = cache.lock().unwrap();
+    *guard = cstr;
+    guard.as_ptr()
+}
+
+/// `'\n'`-separated input device display names (default device first).
+///
+/// The returned pointer stays valid until the next call of the device list
+/// functions on the same core. Empty string when no device is available.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_audio_input_devices(core: *mut TsCore) -> *const c_char {
+    match core.as_ref() {
+        Some(core) => device_list_ptr(core, true),
+        None => std::ptr::null(),
+    }
+}
+
+/// `'\n'`-separated output device display names (default device first).
+///
+/// See `ts_audio_input_devices` for the lifetime rules.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_audio_output_devices(core: *mut TsCore) -> *const c_char {
+    match core.as_ref() {
+        Some(core) => device_list_ptr(core, false),
+        None => std::ptr::null(),
+    }
+}
+
+/// Select the capture device by display name (NULL/empty = system default).
+///
+/// Restarts the capture stream; the mic meter keeps working meanwhile.
+///
+/// # Safety
+/// `core` must be a valid core handle; `name` must be NUL-terminated UTF-8 or
+/// NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_audio_input_device(
+    core: *mut TsCore,
+    name: *const c_char,
+) -> c_int {
+    match core.as_ref().and_then(|c| c.inner.audio().cloned()) {
+        Some(engine) => match engine.set_device(true, str_or_opt(name).as_deref()) {
+            Ok(()) => 0,
+            Err(e) => {
+                core.as_ref().unwrap().inner.set_last_error(&e);
+                1
+            }
+        },
+        None => err_no_core(),
+    }
+}
+
+/// Select the playback device by display name (NULL/empty = system default).
+///
+/// # Safety
+/// `core` must be a valid core handle; `name` must be NUL-terminated UTF-8 or
+/// NULL.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_audio_output_device(
+    core: *mut TsCore,
+    name: *const c_char,
+) -> c_int {
+    match core.as_ref().and_then(|c| c.inner.audio().cloned()) {
+        Some(engine) => match engine.set_device(false, str_or_opt(name).as_deref()) {
+            Ok(()) => 0,
+            Err(e) => {
+                core.as_ref().unwrap().inner.set_last_error(&e);
+                1
+            }
+        },
+        None => err_no_core(),
+    }
+}
+
+/// Set the volume gate threshold in dBFS (clamped to -50..+50). NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_gate_threshold_db(core: *mut TsCore, db: f32) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_gate_threshold_db(db);
+        }
+    }
+}
+
+/// Enable/disable push-to-talk. NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_ptt_enabled(core: *mut TsCore, enabled: bool) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_ptt_enabled(enabled);
+        }
+    }
+}
+
+/// Set the push-to-talk pressed state (only relevant while enabled). NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_ptt_pressed(core: *mut TsCore, pressed: bool) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_ptt_pressed(pressed);
+        }
     }
 }
 

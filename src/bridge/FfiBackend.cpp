@@ -14,7 +14,20 @@ FfiBackend::FfiBackend(QObject* parent) : TsBackend(parent) {
     if (!m_core) {
         qWarning("FfiBackend: ts_core_create failed");
         emit errorOccurred(QStringLiteral("Rust core 初始化失败"));
+        return;
     }
+    auto splitDevices = [](const char* s) {
+        QStringList out;
+        if (!s)
+            return out;
+        for (const QString& name : QString::fromUtf8(s).split(QLatin1Char('\n'), Qt::SkipEmptyParts))
+            out << name;
+        return out;
+    };
+    const QStringList ins = splitDevices(ts_audio_input_devices(m_core));
+    const QStringList outs = splitDevices(ts_audio_output_devices(m_core));
+    m_inputDevices = ins.isEmpty() ? QStringList{QStringLiteral("default")} : ins;
+    m_outputDevices = outs.isEmpty() ? QStringList{QStringLiteral("default")} : outs;
 }
 
 FfiBackend::~FfiBackend() {
@@ -200,14 +213,40 @@ void FfiBackend::setNickname(const QString& nickname) {
 }
 
 void FfiBackend::setInputDevice(const QString& device) {
-    /* 音频阶段接入真实设备；当前记录选择即可 */
-    m_inputDevices.removeAll(device);
-    m_inputDevices.prepend(device);
+    if (!m_core)
+        return;
+    const QByteArray d = device.toUtf8();
+    if (ts_set_audio_input_device(m_core, d.constData()) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred(QStringLiteral("切换输入设备失败：%1")
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
 }
 
 void FfiBackend::setOutputDevice(const QString& device) {
-    m_outputDevices.removeAll(device);
-    m_outputDevices.prepend(device);
+    if (!m_core)
+        return;
+    const QByteArray d = device.toUtf8();
+    if (ts_set_audio_output_device(m_core, d.constData()) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred(QStringLiteral("切换输出设备失败：%1")
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
+}
+
+void FfiBackend::setGateThresholdDb(float db) {
+    if (m_core)
+        ts_set_gate_threshold_db(m_core, db);
+}
+
+void FfiBackend::setPttEnabled(bool enabled) {
+    if (m_core)
+        ts_set_ptt_enabled(m_core, enabled);
+}
+
+void FfiBackend::setPttPressed(bool pressed) {
+    if (m_core)
+        ts_set_ptt_pressed(m_core, pressed);
 }
 
 void FfiBackend::enterChannel(quint64 channelId) {

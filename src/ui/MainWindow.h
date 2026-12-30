@@ -24,6 +24,9 @@ public:
 
 protected:
     void closeEvent(QCloseEvent*) override;
+    void keyPressEvent(QKeyEvent*) override;
+    void keyReleaseEvent(QKeyEvent*) override;
+    void changeEvent(QEvent*) override;
 
 private:
     /* --- 持久化 --- */
@@ -110,6 +113,7 @@ private:
     QSlider* m_duckAmount = nullptr;
     QSpinBox* m_duckSpin = nullptr;
     QPushButton* m_pttBtn = nullptr;
+    bool m_pttPressed = false;
 
     /* 身份 */
     QPushButton* m_identityBtn = nullptr;

@@ -8,6 +8,8 @@
 #endif
 #include <QApplication>
 #include <QCloseEvent>
+#include <QEvent>
+#include <QKeyEvent>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -796,8 +798,10 @@ void MainWindow::buildAudioPanel() {
     m_gate->setObjectName(QStringLiteral("GateSlider"));
     connect(m_gate, &GateSlider::thresholdChanged, this, [this](float db) {
         m_settings.setValue(QStringLiteral("audio/gateThreshold"), double(db));
+        m_backend->setGateThresholdDb(db);
     });
     m_gate->setThresholdDb(float(m_settings.value(QStringLiteral("audio/gateThreshold"), -30).toDouble()));
+    m_backend->setGateThresholdDb(m_gate->thresholdDb());
 
     m_panelInDev = new QComboBox(this);
     m_panelOutDev = new QComboBox(this);
@@ -832,8 +836,14 @@ void MainWindow::buildAudioPanel() {
     connect(m_pttBtn, &QPushButton::toggled, this, [this](bool on) {
         m_pttBtn->setText(on ? QStringLiteral("按键说话（按住 F8）") : QStringLiteral("按键说话"));
         m_settings.setValue(QStringLiteral("audio/ptt"), on);
+        if (!on && m_pttPressed) {
+            m_pttPressed = false;
+            m_backend->setPttPressed(false);
+        }
+        m_backend->setPttEnabled(on);
     });
     m_pttBtn->setChecked(m_settings.value(QStringLiteral("audio/ptt"), false).toBool());
+    m_backend->setPttEnabled(m_pttBtn->isChecked());
 
     /* 设备下拉：侧边栏与操作面板共用同一数据源 */
     for (auto* combo : {m_panelInDev, m_sideInDev}) {
@@ -846,6 +856,23 @@ void MainWindow::buildAudioPanel() {
         connect(combo, &QComboBox::currentTextChanged, this,
                 [this](const QString& d) { m_backend->setOutputDevice(d); });
     }
+    /* 面板与侧边栏的设备下拉保持同步（设置页打开时再与设置页同步） */
+    auto linkCombos = [](QComboBox* a, QComboBox* b) {
+        QObject::connect(a, &QComboBox::currentTextChanged, b, [a, b](const QString& t) {
+            if (b->currentText() != t) {
+                QSignalBlocker blk(b);
+                b->setCurrentText(t);
+            }
+        });
+        QObject::connect(b, &QComboBox::currentTextChanged, a, [a, b](const QString& t) {
+            if (a->currentText() != t) {
+                QSignalBlocker blk(a);
+                a->setCurrentText(t);
+            }
+        });
+    };
+    linkCombos(m_panelInDev, m_sideInDev);
+    linkCombos(m_panelOutDev, m_sideOutDev);
 
     connect(m_micToggle, &QPushButton::toggled, this, [this](bool on) {
         m_micToggle->setIcon(micIcon(on));
@@ -1109,7 +1136,7 @@ void MainWindow::buildSettingsDialog() {
 
     /* 快捷键 */
     auto* keysLay = makePage(nullptr);
-    keysLay->addWidget(new QLabel(QStringLiteral("全局快捷键（待实现，当前为占位）"), m_settingsDialog));
+    keysLay->addWidget(new QLabel(QStringLiteral("全局快捷键（待实现；当前 F8 仅在应用窗口聚焦时有效）"), m_settingsDialog));
     const QStringList keys = {QStringLiteral("按键说话 — F8"),
                               QStringLiteral("麦克风静音 — 未分配"),
                               QStringLiteral("扬声器静音 — 未分配"),
@@ -1175,4 +1202,37 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     m_settings.setValue(QStringLiteral("last/address"), m_addressInput->text().trimmed());
     m_settings.setValue(QStringLiteral("identity/nickname"), m_nickEdit->text());
     QMainWindow::closeEvent(e);
+}
+
+/* 按键说话：开启后按住 F8 才发送（仍受音量门限制） */
+void MainWindow::keyPressEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_F8 && m_pttBtn && m_pttBtn->isChecked()) {
+        if (!e->isAutoRepeat() && !m_pttPressed) {
+            m_pttPressed = true;
+            m_backend->setPttPressed(true);
+        }
+        e->accept();
+        return;
+    }
+    QMainWindow::keyPressEvent(e);
+}
+
+void MainWindow::keyReleaseEvent(QKeyEvent* e) {
+    if (e->key() == Qt::Key_F8 && m_pttBtn && m_pttBtn->isChecked()) {
+        if (!e->isAutoRepeat() && m_pttPressed) {
+            m_pttPressed = false;
+            m_backend->setPttPressed(false);
+        }
+        e->accept();
+        return;
+    }
+    QMainWindow::keyReleaseEvent(e);
+}
+
+void MainWindow::changeEvent(QEvent* e) {
+    if (e->type() == QEvent::ActivationChange && !isActiveWindow() && m_pttPressed) {
+        m_pttPressed = false;
+        m_backend->setPttPressed(false);
+    }
+    QMainWindow::changeEvent(e);
 }

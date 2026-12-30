@@ -51,6 +51,11 @@ public:
     virtual void setInputDevice(const QString& device) = 0;
     virtual void setOutputDevice(const QString& device) = 0;
 
+    /* 音量门 / 按键说话（M2 音频） */
+    virtual void setGateThresholdDb(float db) = 0;
+    virtual void setPttEnabled(bool enabled) = 0;
+    virtual void setPttPressed(bool pressed) = 0;
+
     virtual QList<TsChannelInfo> channels() const = 0;
     virtual QList<TsUserInfo> users() const = 0;
     virtual quint64 currentChannel() const = 0;

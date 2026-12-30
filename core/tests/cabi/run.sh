@@ -10,6 +10,9 @@ CC=${CC:-cc}
 OUT=$(mktemp -d)
 trap 'rm -rf "$OUT"' EXIT
 
+# Native libs pulled in by the Rust deps: Opus (audiopus), PulseAudio (cpal),
+# plus the usual pthread/dl/m.
+AUDIO_LIBS=$(pkg-config --libs libpulse alsa 2>/dev/null || echo "-lpulse -lasound")
 $CC -Wall -Wextra -Iinclude tests/cabi/main.c target/debug/libtomospeak_core.a \
-    -lopus -lpthread -ldl -lm -o "$OUT/cabi_test"
+    -lopus $AUDIO_LIBS -lpthread -ldl -lm -o "$OUT/cabi_test"
 "$OUT/cabi_test"

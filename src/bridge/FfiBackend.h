@@ -30,6 +30,9 @@ public:
     QStringList outputDevices() const override { return m_outputDevices; }
     void setInputDevice(const QString& device) override;
     void setOutputDevice(const QString& device) override;
+    void setGateThresholdDb(float db) override;
+    void setPttEnabled(bool enabled) override;
+    void setPttPressed(bool pressed) override;
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }

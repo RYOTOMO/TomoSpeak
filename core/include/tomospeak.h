@@ -110,6 +110,25 @@ int ts_mute_user(TsCore* core, uint64_t client_id, bool muted);
 int ts_kick_user(TsCore* core, uint64_t client_id, const char* reason);
 int ts_ban_user(TsCore* core, uint64_t client_id, const char* reason);
 
+/* Audio (M2) -------------------------------------------------------------*/
+/* Device lists: '\n'-separated display names, valid until the next call on
+ * the same core. Empty string when no device is available. The first entry
+ * is the system default device. */
+const char* ts_audio_input_devices(TsCore* core);
+const char* ts_audio_output_devices(TsCore* core);
+/* Select a device by display name (NULL/empty = system default).
+ * Returns 0 if accepted, non-zero + ts_last_error() if the device is unknown. */
+int ts_set_audio_input_device(TsCore* core, const char* name);
+int ts_set_audio_output_device(TsCore* core, const char* name);
+/* Volume gate: threshold in dBFS, clamped to -50..+50. Input is transmitted
+ * only while its level is >= threshold, not muted, and (if PTT is enabled)
+ * PTT is pressed. TsEvent_MicLevel reports input level 0..1 (mapped -50..0 dB)
+ * in real time regardless of connection state. */
+void ts_set_gate_threshold_db(TsCore* core, float db);
+/* Push-to-talk: while enabled transmit only while pressed. */
+void ts_set_ptt_enabled(TsCore* core, bool enabled);
+void ts_set_ptt_pressed(TsCore* core, bool pressed);
+
 /* Queries ---------------------------------------------------------------*/
 /* Own client id (0 while unknown / not connected). */
 uint64_t    ts_self_id(TsCore* core);

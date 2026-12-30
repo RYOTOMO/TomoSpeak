@@ -29,13 +29,7 @@ use tomospeak_core::{TsEvent, TsEventKind};
 
 /// Print a single event to stdout, in a stable, greppable format.
 fn print_event(event: &TsEvent) {
-    let text = |ptr: *const std::ffi::c_char| -> &'static str {
-        if ptr.is_null() {
-            ""
-        } else {
-            unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().unwrap_or("<invalid utf8>")
-        }
-    };
+    let text = |ptr: *const std::ffi::c_char| -> &'static str { event_text(ptr) };
     match event.kind {
         TsEventKind::Connected => println!("== Connected: {}", text(event.text)),
         TsEventKind::ConnectFailed => println!("== ConnectFailed: {}", text(event.text)),
@@ -106,8 +100,17 @@ fn cstr(s: &str) -> CString {
     CString::new(s.replace('\0', "")).unwrap_or_else(|_| CString::new("").unwrap())
 }
 
+/// Read a `const char*` from an event into a Rust string.
+fn event_text<'a>(ptr: *const std::ffi::c_char) -> &'a str {
+    if ptr.is_null() {
+        ""
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().unwrap_or("<invalid utf8>")
+    }
+}
+
 fn help() {
-    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> | create <name> | delete <id> | mute | unmute | away | back | kick <id> [reason] | quit | help");
+    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> | create <name> | delete <id> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | quit | help");
 }
 
 struct Args {
@@ -115,6 +118,9 @@ struct Args {
     nick: String,
     password: Option<String>,
     log_commands: bool,
+    /// Open the core, print the audio device lists and MicLevel events for a
+    /// while, then exit — no connection needed.
+    audio_probe: bool,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -128,6 +134,7 @@ fn parse_args() -> Result<Args, String> {
         nick: env_nonempty("TOMOSPEAK_TEST_NICK").unwrap_or_else(|| "tscli".to_owned()),
         password: env_nonempty("TOMOSPEAK_TEST_PASSWORD"),
         log_commands: false,
+        audio_probe: false,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -144,11 +151,14 @@ fn parse_args() -> Result<Args, String> {
             "--log-commands" => {
                 args.log_commands = true;
             }
+            "--audio-probe" => {
+                args.audio_probe = true;
+            }
             "--help" | "-h" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
     }
-    if args.addr.is_empty() {
+    if !args.audio_probe && args.addr.is_empty() {
         return Err("missing --addr host[:port] (or TOMOSPEAK_TEST_ADDR)".to_owned());
     }
     Ok(args)
@@ -161,7 +171,10 @@ fn main() {
             if !e.is_empty() {
                 eprintln!("error: {e}");
             }
-            eprintln!("usage: tscli --addr host[:port] [--nick xxx] [--password xxx]");
+            eprintln!(
+                "usage: tscli --addr host[:port] [--nick xxx] [--password xxx] \
+                 [--log-commands] [--audio-probe]"
+            );
             std::process::exit(if e.is_empty() { 0 } else { 1 });
         }
     };
@@ -172,6 +185,11 @@ fn main() {
         .with_env_filter(tracing_subscriber::EnvFilter::new(filter))
         .with_target(false)
         .init();
+
+    if args.audio_probe {
+        audio_probe();
+        return;
+    }
 
     let core = unsafe { tomospeak_core::ts_core_create(print_event_wrapper, ptr::null_mut()) };
     if core.is_null() {
@@ -213,6 +231,83 @@ fn main() {
     println!("shutting down…");
     std::thread::sleep(std::time::Duration::from_millis(300));
     unsafe { tomospeak_core::ts_core_destroy(core) };
+}
+
+// ---------------------------------------------------------------------------
+// --audio-probe: device enumeration + mic meter without any connection
+// ---------------------------------------------------------------------------
+
+/// State tracked by the probe callback (lives on the stack of `audio_probe`).
+#[derive(Default)]
+struct ProbeState {
+    mic_events: u64,
+    max_level: f32,
+}
+
+/// The probe callback: print MicLevel events compactly, track the max.
+unsafe extern "C" fn probe_cb(event: *const TsEvent, userdata: *mut std::ffi::c_void) {
+    let Some(ev) = event.as_ref() else { return };
+    let state = userdata as *mut ProbeState;
+    match ev.kind {
+        TsEventKind::MicLevel => {
+            if let Some(state) = state.as_mut() {
+                state.mic_events += 1;
+                state.max_level = state.max_level.max(ev.level);
+                println!("== MicLevel: {:.3}", ev.level);
+            }
+        }
+        TsEventKind::Error => println!("== Error: {}", event_text(ev.text)),
+        other => println!("== {other:?} (unexpected during probe)"),
+    }
+}
+
+fn audio_probe() {
+    let mut state = ProbeState::default();
+    let core = unsafe {
+        tomospeak_core::ts_core_create(probe_cb, &mut state as *mut ProbeState as *mut std::ffi::c_void)
+    };
+    if core.is_null() {
+        eprintln!("failed to create core");
+        std::process::exit(1);
+    }
+
+    let list = |ptr: *const std::ffi::c_char| -> String {
+        if ptr.is_null() {
+            "<null>".to_owned()
+        } else {
+            unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+        }
+    };
+
+    let inputs =
+        list(unsafe { tomospeak_core::ts_audio_input_devices(core) });
+    let outputs =
+        list(unsafe { tomospeak_core::ts_audio_output_devices(core) });
+    println!("input devices (default first):");
+    if inputs.is_empty() {
+        println!("  <none>");
+    } else {
+        for d in inputs.lines() {
+            println!("  {d}");
+        }
+    }
+    println!("output devices (default first):");
+    if outputs.is_empty() {
+        println!("  <none>");
+    } else {
+        for d in outputs.lines() {
+            println!("  {d}");
+        }
+    }
+
+    println!("listening to the mic meter for ~2 s (levels may be silence)…");
+    std::thread::sleep(std::time::Duration::from_millis(2000));
+
+    unsafe { tomospeak_core::ts_core_destroy(core) };
+    println!(
+        "probe done: {} MicLevel events, max level {:.3}",
+        state.mic_events, state.max_level
+    );
 }
 
 /// The C callback, forwarded to the pretty printer.
@@ -363,6 +458,28 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
         }
         "back" => {
             unsafe { tomospeak_core::ts_set_away(core, false) };
+            true
+        }
+        "volume" => {
+            let mut it = rest.splitn(2, char::is_whitespace);
+            let id = it.next().and_then(|s| s.parse::<u64>().ok());
+            let db = it.next().and_then(|s| s.parse::<f32>().ok());
+            match (id, db) {
+                (Some(id), Some(db)) => {
+                    check(core, unsafe { tomospeak_core::ts_set_user_volume(core, id, db) }, "volume");
+                }
+                _ => eprintln!("usage: volume <client_id> <db>"),
+            }
+            true
+        }
+        "muteuser" => {
+            let id = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+            match id {
+                Some(id) => {
+                    check(core, unsafe { tomospeak_core::ts_mute_user(core, id, true) }, "muteuser");
+                }
+                None => eprintln!("usage: muteuser <client_id>"),
+            }
             true
         }
         "kick" => {

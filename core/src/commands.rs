@@ -28,14 +28,14 @@ pub(crate) enum Command {
     CreateChannel { name: String, parent: ChannelId },
     EditChannel { id: ChannelId, name: String },
     DeleteChannel(ChannelId),
+    /// Deprecated per the header (channel/server chat is not used by the UI);
+    /// kept functional as a placeholder.
     ChannelMessage(String),
     PrivateMessage { id: ClientId, text: String },
     Poke { id: ClientId, message: String },
-    /// Local per-user playback volume, not implementable before the audio
-    /// stage exists.
-    SetUserVolume(ClientId),
-    /// Local mute of another user, same situation as `SetUserVolume`.
-    MuteUser { id: ClientId, muted: bool },
+    /// An encoded opus packet from the audio engine, forwarded via
+    /// `con.send_audio` (quietly dropped when the connection is not ready).
+    SendAudio(tsproto_packets::packets::OutPacket),
     KickUser { id: ClientId, reason: String },
     BanUser { id: ClientId, reason: String },
     Disconnect,
@@ -149,15 +149,12 @@ fn execute_inner(con: &mut SyncConnection, cmd: Command) -> Result<(), String> {
             let cmd = { get_state(con)?.send_message(MessageTarget::Poke(id), &message) };
             send(con, cmd)
         }
-        Command::SetUserVolume(id) => Err(not_implemented(
-            &format!("set_user_volume(id={})", id.0),
-            "needs the audio output stage (local only, no protocol support)",
-        )),
-        Command::MuteUser { id, muted } => Err(not_implemented(
-            &format!("mute_user(id={}, muted={muted})", id.0),
-            "tsclientlib does not implement the client-side `clientmute` command yet; \
-             the mute list must be applied by the audio stage",
-        )),
+        Command::SendAudio(packet) => {
+            // Handled by the caller (`run_connection`) so that audio packets
+            // never surface as user commands/errors; unreachable here.
+            let _ = packet;
+            Ok(())
+        }
         Command::KickUser { id, reason } => {
             // reasonid 5 = kick from server.
             let part = c2s::OutClientKickPart {
@@ -190,12 +187,6 @@ fn get_state(con: &SyncConnection) -> Result<&data::Connection, String> {
 
 fn own_client(con: &SyncConnection) -> Result<ClientId, String> {
     Ok(get_state(con)?.own_client)
-}
-
-/// Report an unimplemented command. The message mentions what is missing so
-/// the gap can be tracked (see README "API gaps").
-fn not_implemented(name: &str, why: &str) -> String {
-    format!("{name} is not implemented yet: {why}")
 }
 
 /// An empty `clientupdate` part; set the fields you want to change.
