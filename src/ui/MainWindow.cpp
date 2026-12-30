@@ -10,11 +10,17 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QMenu>
+#include <QMessageBox>
+#include <QButtonGroup>
 #include <QPainter>
 #include <QPolygon>
+#include <QPushButton>
+#include <QRadioButton>
+#include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <cmath>
 #include <functional>
 
 namespace {
@@ -55,6 +61,27 @@ QIcon micIcon(bool muted) {
                    QPoint(r.center().x() + 7, r.bottom()));
     };
     return makeIcon(paint, QColor(108, 111, 133), muted);
+}
+
+/* 齿轮图标：设置入口 */
+QIcon gearIcon() {
+    auto paint = [](QPainter& p, const QRect& r, const QColor& c) {
+        const QPointF center = r.center();
+        const double radius = r.width() / 2.0;
+        QPen pen(c, 3.2, Qt::SolidLine, Qt::RoundCap);
+        p.setPen(pen);
+        for (int i = 0; i < 8; ++i) {
+            const double a = i * M_PI / 4.0;
+            p.drawLine(center + QPointF(std::cos(a) * radius * 0.55, std::sin(a) * radius * 0.55),
+                       center + QPointF(std::cos(a) * radius * 0.82, std::sin(a) * radius * 0.82));
+        }
+        p.setPen(Qt::NoPen);
+        p.setBrush(c);
+        p.drawEllipse(center, radius * 0.52, radius * 0.52);
+        p.setCompositionMode(QPainter::CompositionMode_Clear);
+        p.drawEllipse(center, radius * 0.2, radius * 0.2);
+    };
+    return makeIcon(paint, QColor(108, 111, 133));
 }
 
 QIcon speakerIcon(bool muted) {
@@ -207,7 +234,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     /* 默认服务器自动连接 */
     const int di = defaultIndex();
-    if (di >= 0) {
+    if (di >= 0 && m_settings.value(QStringLiteral("behavior/autoConnect"), true).toBool()) {
         const QString addr = m_history[di].address;
         const QString pw = m_history[di].password;
         QTimer::singleShot(300, this, [this, addr, pw] {
@@ -520,8 +547,26 @@ void MainWindow::buildSidebar() {
     m_collapseBtn->setFixedSize(36, 28);
     m_collapseBtn->setCursor(Qt::PointingHandCursor);
     m_collapseBtn->setText(QStringLiteral("«"));
+
+    /* 右上角：聚合原版多级菜单与设置页的入口 */
+    m_settingsBtn = new QPushButton(m_sidebar);
+    m_settingsBtn->setObjectName(QStringLiteral("SettingsButton"));
+    m_settingsBtn->setFixedSize(36, 28);
+    m_settingsBtn->setCursor(Qt::PointingHandCursor);
+    m_settingsBtn->setIcon(gearIcon());
+    m_settingsBtn->setToolTip(QStringLiteral("设置与工具"));
+    connect(m_settingsBtn, &QPushButton::clicked, this,
+            [this] { showSettingsMenu(); });
+
+    auto* topRow = new QWidget(m_sidebar);
+    auto* topRowLay = new QHBoxLayout(topRow);
+    topRowLay->setContentsMargins(0, 0, 0, 0);
+    topRowLay->setSpacing(4);
+    topRowLay->addWidget(m_collapseBtn);
+    topRowLay->addStretch(1);
+    topRowLay->addWidget(m_settingsBtn);
+    lay->addWidget(topRow);
     connect(m_collapseBtn, &QPushButton::clicked, this, &MainWindow::toggleSidebar);
-    lay->addWidget(m_collapseBtn, 0, Qt::AlignLeft);
 
     m_sideStack = new QStackedWidget(m_sidebar);
     lay->addWidget(m_sideStack, 1);
@@ -561,11 +606,8 @@ void MainWindow::buildSidebar() {
     m_sideOutDev = new QComboBox(bottom);
     m_sideInDev->setObjectName(QStringLiteral("DeviceCombo"));
     m_sideOutDev->setObjectName(QStringLiteral("DeviceCombo"));
-    bottomLay->addWidget(m_sideInDev);
-    bottomLay->addWidget(m_sideOutDev);
 
-    auto* muteRow = new QHBoxLayout;
-    muteRow->setSpacing(6);
+    /* 静音开关放在设备选择框左侧 */
     m_micToggle = new QPushButton(bottom);
     m_micToggle->setObjectName(QStringLiteral("MuteToggle"));
     m_micToggle->setCheckable(true);
@@ -576,10 +618,19 @@ void MainWindow::buildSidebar() {
     m_spkToggle->setCheckable(true);
     m_spkToggle->setIcon(speakerIcon(false));
     m_spkToggle->setToolTip(QStringLiteral("扬声器静音"));
-    muteRow->addWidget(m_micToggle);
-    muteRow->addWidget(m_spkToggle);
-    muteRow->addStretch(1);
-    bottomLay->addLayout(muteRow);
+    m_micToggle->setFixedSize(34, 34);
+    m_spkToggle->setFixedSize(34, 34);
+
+    auto* inRow = new QHBoxLayout;
+    inRow->setSpacing(6);
+    inRow->addWidget(m_micToggle);
+    inRow->addWidget(m_sideInDev, 1);
+    auto* outRow = new QHBoxLayout;
+    outRow->setSpacing(6);
+    outRow->addWidget(m_spkToggle);
+    outRow->addWidget(m_sideOutDev, 1);
+    bottomLay->addLayout(inRow);
+    bottomLay->addLayout(outRow);
     lay->addWidget(bottom);
 }
 
@@ -845,6 +896,236 @@ void MainWindow::showIdentityPopover() {
         QPoint(m_identityBtn->width() - m_identityPop->width(),
                -m_identityPop->sizeHint().height() - 8)));
     m_identityPop->show();
+}
+
+/* ---------------- 设置入口：多级菜单 + 详情设置页 ---------------- */
+
+void MainWindow::showSettingsMenu() {
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("TsMenu"));
+
+    auto* settingsSub = menu.addMenu(QStringLiteral("设置"));
+    auto* openAct = settingsSub->addAction(QStringLiteral("打开设置页…"));
+    connect(openAct, &QAction::triggered, this, [this] {
+        buildSettingsDialog();
+        m_settingsDialog->show();
+        m_settingsDialog->raise();
+        m_settingsDialog->activateWindow();
+    });
+    settingsSub->addSeparator();
+    auto* inSub = settingsSub->addMenu(QStringLiteral("输入设备"));
+    for (const QString& d : m_backend->inputDevices()) {
+        auto* a = inSub->addAction(d);
+        a->setCheckable(true);
+        a->setChecked(d == m_sideInDev->currentText());
+        connect(a, &QAction::triggered, this,
+                [this, d] { m_sideInDev->setCurrentText(d); });
+    }
+    auto* outSub = settingsSub->addMenu(QStringLiteral("输出设备"));
+    for (const QString& d : m_backend->outputDevices()) {
+        auto* a = outSub->addAction(d);
+        a->setCheckable(true);
+        a->setChecked(d == m_sideOutDev->currentText());
+        connect(a, &QAction::triggered, this,
+                [this, d] { m_sideOutDev->setCurrentText(d); });
+    }
+    auto* themeSub = settingsSub->addMenu(QStringLiteral("主题"));
+    auto* lightAct = themeSub->addAction(QStringLiteral("浅色 (Latte)"));
+    auto* darkAct = themeSub->addAction(QStringLiteral("深色 (Mocha)"));
+    lightAct->setCheckable(true);
+    darkAct->setCheckable(true);
+    lightAct->setChecked(Theme::instance().current() == QStringLiteral("light"));
+    darkAct->setChecked(Theme::instance().current() != QStringLiteral("light"));
+    connect(lightAct, &QAction::triggered, this, [this] {
+        Theme::instance().apply(QStringLiteral("light"));
+        m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("light"));
+    });
+    connect(darkAct, &QAction::triggered, this, [this] {
+        Theme::instance().apply(QStringLiteral("dark"));
+        m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("dark"));
+    });
+
+    auto* toolsSub = menu.addMenu(QStringLiteral("工具"));
+    toolsSub->addAction(QStringLiteral("文件浏览器"))->setEnabled(false);
+    toolsSub->addAction(QStringLiteral("服务器查询"))->setEnabled(false);
+    toolsSub->addAction(QStringLiteral("消息中心"))->setEnabled(false);
+
+    auto* toolsSub = menu.addMenu(QStringLiteral("工具"));
+    auto* aboutAct = helpSub->addAction(QStringLiteral("关于 Tomospeak"));
+    connect(aboutAct, &QAction::triggered, this, [this] {
+        QMessageBox::about(this, QStringLiteral("关于 Tomospeak"),
+                           QStringLiteral("Tomospeak 0.1.0\n原生 Qt Widgets + tsclientlib\n"
+                                          "风格基于 Catppuccin Latte/Mocha"));
+    });
+
+    menu.exec(m_settingsBtn->mapToGlobal(QPoint(m_settingsBtn->width() + 4, -menu.sizeHint().height())));
+}
+
+void MainWindow::buildSettingsDialog() {
+    if (m_settingsDialog) {
+        m_settingsDialog->deleteLater();
+        m_settingsDialog = nullptr;
+    }
+    m_settingsDialog = new QDialog(this);
+    m_settingsDialog->setObjectName(QStringLiteral("SettingsDialog"));
+    m_settingsDialog->setAttribute(Qt::WA_StyledBackground, true);
+    m_settingsDialog->setWindowTitle(QStringLiteral("设置"));
+    m_settingsDialog->resize(560, 420);
+
+    auto* root = new QVBoxLayout(m_settingsDialog);
+    root->setContentsMargins(0, 0, 0, 0);
+    root->setSpacing(0);
+
+    /* 左侧导航栏（同 web-tracking 设置页的 mantle rail） */
+    auto* body = new QWidget;
+    auto* bodyLay = new QHBoxLayout(body);
+    bodyLay->setContentsMargins(0, 0, 0, 0);
+    bodyLay->setSpacing(0);
+
+    auto* nav = new QWidget(body);
+    nav->setObjectName(QStringLiteral("SettingsNav"));
+    nav->setFixedWidth(150);
+    nav->setAttribute(Qt::WA_StyledBackground, true);
+    auto* navLay = new QVBoxLayout(nav);
+    navLay->setContentsMargins(10, 12, 10, 12);
+    navLay->setSpacing(4);
+
+    auto* pages = new QStackedWidget(body);
+    auto* navGroup = new QButtonGroup(this);
+    navGroup->setExclusive(true);
+    const QStringList pageNames = {QStringLiteral("常规"), QStringLiteral("音频"),
+                                   QStringLiteral("快捷键"), QStringLiteral("外观"),
+                                   QStringLiteral("关于")};
+    for (int i = 0; i < pageNames.size(); ++i) {
+        auto* b = new QPushButton(pageNames[i], nav);
+        b->setObjectName(QStringLiteral("SettingsNavItem"));
+        b->setCheckable(true);
+        b->setAutoExclusive(true);
+        b->setCursor(Qt::PointingHandCursor);
+        connect(b, &QPushButton::clicked, pages,
+                [pages, i] { pages->setCurrentIndex(i); });
+        navGroup->addButton(b);
+        navLay->addWidget(b);
+        if (i == 0)
+            b->setChecked(true);
+    }
+    navLay->addStretch(1);
+    bodyLay->addWidget(nav);
+    bodyLay->addWidget(pages, 1);
+    root->addWidget(body, 1);
+
+    auto makePage = [pages](QWidget** out) {
+        auto* w = new QWidget;
+        auto* l = new QVBoxLayout(w);
+        l->setContentsMargins(20, 18, 20, 18);
+        l->setSpacing(10);
+        pages->addWidget(w);
+        if (out)
+            *out = w;
+        return l;
+    };
+
+    /* 常规 */
+    auto* genLay = makePage(nullptr);
+    auto* autoConn = new QCheckBox(QStringLiteral("启动时自动连接默认服务器"), m_settingsDialog);
+    autoConn->setObjectName(QStringLiteral("DspCheck"));
+    autoConn->setChecked(m_settings.value(QStringLiteral("behavior/autoConnect"), true).toBool());
+    connect(autoConn, &QCheckBox::toggled, this, [this](bool on) {
+        m_settings.setValue(QStringLiteral("behavior/autoConnect"), on);
+    });
+    genLay->addWidget(autoConn);
+    genLay->addWidget(new QLabel(QStringLiteral("默认服务器在地址栏左侧的服务器名按钮中设置。"), m_settingsDialog));
+    genLay->addStretch(1);
+
+    /* 音频 */
+    auto* audioLay = makePage(nullptr);
+    audioLay->addWidget(new QLabel(QStringLiteral("音频的音量门与数字信号处理已固定在主界面操作面板中，这里只切换设备。"), m_settingsDialog));
+    audioLay->addWidget(new QLabel(QStringLiteral("输入设备"), m_settingsDialog));
+    auto* dlgInDev = new QComboBox(m_settingsDialog);
+    dlgInDev->setObjectName(QStringLiteral("DeviceCombo"));
+    dlgInDev->addItems(m_backend->inputDevices());
+    dlgInDev->setCurrentText(m_sideInDev->currentText());
+    audioLay->addWidget(dlgInDev);
+    audioLay->addWidget(new QLabel(QStringLiteral("输出设备"), m_settingsDialog));
+    auto* dlgOutDev = new QComboBox(m_settingsDialog);
+    dlgOutDev->setObjectName(QStringLiteral("DeviceCombo"));
+    dlgOutDev->addItems(m_backend->outputDevices());
+    dlgOutDev->setCurrentText(m_sideOutDev->currentText());
+    audioLay->addWidget(dlgOutDev);
+    audioLay->addStretch(1);
+
+    /* 多处设备框互相同步 */
+    auto syncPair = [](QComboBox* a, QComboBox* b) {
+        QObject::connect(a, &QComboBox::currentTextChanged, b, [a, b](const QString& t) {
+            if (b->currentText() != t) {
+                QSignalBlocker blk(b);
+                b->setCurrentText(t);
+            }
+        });
+        QObject::connect(b, &QComboBox::currentTextChanged, a, [a, b](const QString& t) {
+            if (a->currentText() != t) {
+                QSignalBlocker blk(a);
+                a->setCurrentText(t);
+            }
+        });
+    };
+    connect(dlgInDev, &QComboBox::currentTextChanged, this,
+            [this](const QString& d) { m_backend->setInputDevice(d); });
+    connect(dlgOutDev, &QComboBox::currentTextChanged, this,
+            [this](const QString& d) { m_backend->setOutputDevice(d); });
+    syncPair(dlgInDev, m_sideInDev);
+    syncPair(dlgInDev, m_panelInDev);
+    syncPair(dlgOutDev, m_sideOutDev);
+    syncPair(dlgOutDev, m_panelOutDev);
+
+    /* 快捷键 */
+    auto* keysLay = makePage(nullptr);
+    keysLay->addWidget(new QLabel(QStringLiteral("全局快捷键（待实现，当前为占位）"), m_settingsDialog));
+    const QStringList keys = {QStringLiteral("按键说话 — F8"),
+                              QStringLiteral("麦克风静音 — 未分配"),
+                              QStringLiteral("扬声器静音 — 未分配"),
+                              QStringLiteral("打开设置 — 未分配")};
+    for (const QString& k : keys) {
+        auto* item = new QPushButton(k, m_settingsDialog);
+        item->setObjectName(QStringLiteral("SettingsNavItem"));
+        item->setEnabled(false);
+        keysLay->addWidget(item);
+    }
+    keysLay->addStretch(1);
+
+    /* 外观 */
+    auto* lookLay = makePage(nullptr);
+    auto* lightRadio = new QRadioButton(QStringLiteral("浅色 (Latte)"), m_settingsDialog);
+    auto* darkRadio = new QRadioButton(QStringLiteral("深色 (Mocha)"), m_settingsDialog);
+    (Theme::instance().current() == QStringLiteral("light") ? lightRadio : darkRadio)
+        ->setChecked(true);
+    connect(lightRadio, &QRadioButton::toggled, this, [this](bool on) {
+        if (on) {
+            Theme::instance().apply(QStringLiteral("light"));
+            m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("light"));
+        }
+    });
+    connect(darkRadio, &QRadioButton::toggled, this, [this](bool on) {
+        if (on) {
+            Theme::instance().apply(QStringLiteral("dark"));
+            m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("dark"));
+        }
+    });
+    lookLay->addWidget(lightRadio);
+    lookLay->addWidget(darkRadio);
+    lookLay->addStretch(1);
+
+    /* 关于 */
+    auto* aboutLay = makePage(nullptr);
+    auto* about = new QLabel(QStringLiteral(
+        "<b>Tomospeak 0.1.0</b><br><br>"
+        "原生 Qt Widgets 客户端，功能层基于开源 tsclientlib（Rust）。<br>"
+        "视觉风格继承自 Catppuccin Latte（浅色）/ Mocha（深色）。<br><br>"
+        "Inter 字体遵循 SIL OFL 1.1 许可。"), m_settingsDialog);
+    about->setTextFormat(Qt::RichText);
+    about->setWordWrap(true);
+    aboutLay->addWidget(about);
+    aboutLay->addStretch(1);
 }
 
 /* ---------------- 通用 ---------------- */

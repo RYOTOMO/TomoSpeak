@@ -21,17 +21,18 @@
 // FFI code needs unsafe by definition; keep it contained and reviewed.
 #![allow(clippy::missing_safety_doc)]
 
-mod commands;
-mod events;
-
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
+use tsclientlib::{ChannelId, ClientId};
 
-pub use commands::Command;
+mod commands;
+mod events;
+
+use commands::Command;
 
 /// The event callback type from `include/tomospeak.h`.
 pub type TsEventCallback = unsafe extern "C" fn(event: *const TsEvent, userdata: *mut c_void);
@@ -60,6 +61,7 @@ pub enum TsEventKind {
 
 /// Mirrors `TsChannel`.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TsChannel {
     pub id: u64,
     pub parent_id: u64,
@@ -71,6 +73,7 @@ pub struct TsChannel {
 
 /// Mirrors `TsUser`.
 #[repr(C)]
+#[derive(Clone, Copy)]
 pub struct TsUser {
     pub id: u64,
     pub channel_id: u64,
@@ -131,31 +134,6 @@ unsafe impl Send for Inner {}
 unsafe impl Sync for Inner {}
 
 impl Inner {
-    /// Deliver an event to the UI callback.
-    ///
-    /// The `prepare` closure builds the payload; everything it allocates is
-    /// kept alive for the duration of the callback and dropped afterwards
-    /// (pointers in `TsEvent` are only valid during the callback).
-    pub(crate) fn dispatch<F>(&self, prepare: F)
-    where
-        F: FnOnce() -> events::PreparedEvent,
-    {
-        if self.shutdown.load(Ordering::Acquire) {
-            return;
-        }
-        let ev = prepare();
-        // The struct handed to C must not move during the callback: build it
-        // once and pass a stable pointer.
-        let ev = ev.into_event();
-        // Never let a panic inside UI code cross the FFI boundary.
-        let res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| unsafe {
-            (self.cb)(&ev, self.userdata);
-        }));
-        if res.is_err() {
-            tracing::error!("The event callback panicked; the panic was contained");
-        }
-    }
-
     pub(crate) fn set_connected(&self, connected: bool) {
         self.connected.store(connected, Ordering::Release);
     }
@@ -194,7 +172,7 @@ unsafe impl Sync for TsCore {}
 /// `cb` and `userdata` must stay valid until `ts_core_destroy` is called.
 /// `cb` must not be called re-entrantly (as documented in the header).
 #[no_mangle]
-pub extern "C" fn ts_core_create(cb: TsEventCallback, userdata: *mut c_void) -> *mut TsCore {
+pub unsafe extern "C" fn ts_core_create(cb: TsEventCallback, userdata: *mut c_void) -> *mut TsCore {
     let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -371,7 +349,7 @@ pub unsafe extern "C" fn ts_set_client_description(
 #[no_mangle]
 pub unsafe extern "C" fn ts_enter_channel(core: *mut TsCore, channel_id: u64) -> c_int {
     match core.as_ref() {
-        Some(core) => commands::submit(&core.inner, Command::EnterChannel(channel_id.into())),
+        Some(core) => commands::submit(&core.inner, Command::EnterChannel(ChannelId(channel_id))),
         None => err_no_core(),
     }
 }
@@ -387,7 +365,7 @@ pub unsafe extern "C" fn ts_create_channel(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::CreateChannel { name: str_or_empty(name), parent: parent_id.into() },
+            Command::CreateChannel { name: str_or_empty(name), parent: ChannelId(parent_id) },
         ),
         None => err_no_core(),
     }
@@ -404,7 +382,7 @@ pub unsafe extern "C" fn ts_edit_channel(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::EditChannel { id: channel_id.into(), name: str_or_empty(name) },
+            Command::EditChannel { id: ChannelId(channel_id), name: str_or_empty(name) },
         ),
         None => err_no_core(),
     }
@@ -415,7 +393,7 @@ pub unsafe extern "C" fn ts_edit_channel(
 #[no_mangle]
 pub unsafe extern "C" fn ts_delete_channel(core: *mut TsCore, channel_id: u64) -> c_int {
     match core.as_ref() {
-        Some(core) => commands::submit(&core.inner, Command::DeleteChannel(channel_id.into())),
+        Some(core) => commands::submit(&core.inner, Command::DeleteChannel(ChannelId(channel_id))),
         None => err_no_core(),
     }
 }
@@ -441,7 +419,7 @@ pub unsafe extern "C" fn ts_send_private_message(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::PrivateMessage { id: client_id.into(), text: str_or_empty(text) },
+            Command::PrivateMessage { id: ClientId(client_id as u16), text: str_or_empty(text) },
         ),
         None => err_no_core(),
     }
@@ -456,7 +434,7 @@ pub unsafe extern "C" fn ts_poke(core: *mut TsCore, client_id: u64) -> c_int {
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::Poke { id: client_id.into(), message: "poke".to_owned() },
+            Command::Poke { id: ClientId(client_id as u16), message: "poke".to_owned() },
         ),
         None => err_no_core(),
     }
@@ -476,7 +454,7 @@ pub unsafe extern "C" fn ts_set_user_volume(
     _db: f32,
 ) -> c_int {
     match core.as_ref() {
-        Some(core) => commands::submit(&core.inner, Command::SetUserVolume(client_id.into())),
+        Some(core) => commands::submit(&core.inner, Command::SetUserVolume(ClientId(client_id as u16))),
         None => err_no_core(),
     }
 }
@@ -492,7 +470,7 @@ pub unsafe extern "C" fn ts_mute_user(core: *mut TsCore, client_id: u64, muted: 
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::MuteUser { id: client_id.into(), muted },
+            Command::MuteUser { id: ClientId(client_id as u16), muted },
         ),
         None => err_no_core(),
     }
@@ -509,7 +487,7 @@ pub unsafe extern "C" fn ts_kick_user(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::KickUser { id: client_id.into(), reason: str_or_empty(reason) },
+            Command::KickUser { id: ClientId(client_id as u16), reason: str_or_empty(reason) },
         ),
         None => err_no_core(),
     }
@@ -526,7 +504,7 @@ pub unsafe extern "C" fn ts_ban_user(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::BanUser { id: client_id.into(), reason: str_or_empty(reason) },
+            Command::BanUser { id: ClientId(client_id as u16), reason: str_or_empty(reason) },
         ),
         None => err_no_core(),
     }

@@ -11,7 +11,8 @@ crate-type = ["staticlib", "rlib"]
 
 [dependencies]
 tsclientlib = { git = "https://github.com/ReSpeak/tsclientlib" }
-tokio = { version = "1", features = ["rt-multi-thread", "rt", "sync", "macros", "time", "io-util"] }
+futures = "0.3"
+tokio = { version = "1", features = ["rt-multi-thread", "rt", "sync", "macros", "time", "io-util", "io-std"] }
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 libc = "0.2"

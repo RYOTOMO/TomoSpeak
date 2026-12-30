@@ -160,7 +160,7 @@ fn main() {
         .with_target(false)
         .init();
 
-    let core = unsafe { tomospeak_core::ts_core_create(Some(print_event_wrapper), ptr::null_mut()) };
+    let core = unsafe { tomospeak_core::ts_core_create(print_event_wrapper, ptr::null_mut()) };
     if core.is_null() {
         eprintln!("failed to create core");
         std::process::exit(1);
@@ -168,7 +168,7 @@ fn main() {
 
     let addr = cstr(&args.addr);
     let nick = cstr(&args.nick);
-    let password = args.password.as_deref().map(|p| cstr(p));
+    let password = args.password.as_deref().map(cstr);
     let res = unsafe {
         tomospeak_core::ts_connect(
             core,

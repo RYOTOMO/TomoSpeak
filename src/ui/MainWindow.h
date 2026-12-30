@@ -45,6 +45,8 @@ private:
     void buildChannelArea();
     void buildAudioPanel();
     void buildIdentityArea();
+    void buildSettingsDialog();
+    void showSettingsMenu();
     QWidget* makeUserRow(const TsUserInfo& u);
     QPushButton* makeChannelChip(const TsChannelInfo& c);
 
@@ -82,6 +84,7 @@ private:
     QVBoxLayout* m_avatarRailLay = nullptr;
     QVBoxLayout* m_userListLay = nullptr;
     QPushButton* m_collapseBtn = nullptr;
+    QPushButton* m_settingsBtn = nullptr;
     QPushButton* m_micToggle = nullptr;
     QPushButton* m_spkToggle = nullptr;
     QComboBox* m_sideInDev = nullptr;
@@ -114,4 +117,7 @@ private:
     QLineEdit* m_nickEdit = nullptr;
     QCheckBox* m_awayCheck = nullptr;
     QPushButton* m_themeBtn = nullptr;
+
+    /* 设置 */
+    QDialog* m_settingsDialog = nullptr;
 };

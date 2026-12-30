@@ -58,6 +58,7 @@ public:
 
 public slots:
     virtual void enterChannel(quint64 channelId) = 0;
+    /* NOTE: 频道文字聊天已弃用；此方法仅保留接口占位，UI 不应调用。 */
     virtual void sendChannelMessage(const QString& text) = 0;
     virtual void poke(quint64 clientId) = 0;
     virtual void setUserVolume(quint64 clientId, float db) = 0;

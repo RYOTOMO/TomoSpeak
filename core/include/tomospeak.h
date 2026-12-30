@@ -99,6 +99,8 @@ int ts_edit_channel(TsCore* core, uint64_t channel_id, const char* name);
 int ts_delete_channel(TsCore* core, uint64_t channel_id);
 
 /* Interaction with other users ------------------------------------------*/
+/* NOTE: 频道/服务器文字聊天已弃用；私聊保留（待实现）。
+ * ts_send_channel_message 仅作为占位保留，UI 不得调用。 */
 int ts_send_channel_message(TsCore* core, const char* text);
 int ts_send_private_message(TsCore* core, uint64_t client_id, const char* text);
 int ts_poke(TsCore* core, uint64_t client_id);
