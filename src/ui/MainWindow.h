@@ -1,0 +1,117 @@
+#pragma once
+#include "bridge/TsBackend.h"
+#include "bridge/MockBackend.h"
+#include "ui/widgets/GateSlider.h"
+#include <QMainWindow>
+#include <QLineEdit>
+#include <QPushButton>
+#include <QComboBox>
+#include <QCheckBox>
+#include <QSpinBox>
+#include <QSlider>
+#include <QLabel>
+#include <QListWidget>
+#include <QDialog>
+#include <QStackedWidget>
+#include <QScrollArea>
+#include <QSettings>
+#include <QVBoxLayout>
+
+class MainWindow : public QMainWindow {
+    Q_OBJECT
+public:
+    explicit MainWindow(QWidget* parent = nullptr);
+
+protected:
+    void closeEvent(QCloseEvent*) override;
+
+private:
+    /* --- 持久化 --- */
+    struct ServerEntry {
+        QString address;
+        QString password;
+        QString serverName;
+        bool isDefault = false;
+    };
+    void loadSettings();
+    void saveHistory();
+    int defaultIndex() const;
+    void setDefaultServer(int index);
+    void rememberConnected(const QString& address);
+
+    /* --- UI 构建 --- */
+    void buildSidebar();
+    void buildTopBar();
+    void buildChannelArea();
+    void buildAudioPanel();
+    void buildIdentityArea();
+    QWidget* makeUserRow(const TsUserInfo& u);
+    QPushButton* makeChannelChip(const TsChannelInfo& c);
+
+    /* --- 交互 --- */
+    void onConnectClicked();
+    void showHistoryPopup();
+    void onConnected(const QString& serverName);
+    void onConnectFailed(const QString& reason);
+    void onDisconnected(const QString& reason);
+    void toggleSidebar();
+    void rebuildChannels();
+    void rebuildUsers();
+    void rebuildAvatarRail();
+    void showUserContextMenu(QWidget* parent, const TsUserInfo& u);
+    void showChannelContextMenu(QWidget* parent, const TsChannelInfo& c);
+    void showIdentityPopover();
+    void toast(const QString& text);
+
+    MockBackend* m_backend = nullptr;
+
+    /* 顶栏 */
+    QLineEdit* m_addressInput = nullptr;
+    QPushButton* m_connectBtn = nullptr;
+    QPushButton* m_serverNameBtn = nullptr;
+    QList<ServerEntry> m_history;
+    QSettings m_settings;
+
+    /* 侧边栏 */
+    QWidget* m_sidebar = nullptr;
+    QStackedWidget* m_sideStack = nullptr;
+    QScrollArea* m_avatarRailScroll = nullptr;
+    QScrollArea* m_userListScroll = nullptr;
+    QWidget* m_avatarRailInner = nullptr;
+    QWidget* m_userListInner = nullptr;
+    QVBoxLayout* m_avatarRailLay = nullptr;
+    QVBoxLayout* m_userListLay = nullptr;
+    QPushButton* m_collapseBtn = nullptr;
+    QPushButton* m_micToggle = nullptr;
+    QPushButton* m_spkToggle = nullptr;
+    QComboBox* m_sideInDev = nullptr;
+    QComboBox* m_sideOutDev = nullptr;
+    bool m_collapsed = false;
+
+    /* 频道区 */
+    QScrollArea* m_channelScroll = nullptr;
+    QWidget* m_channelInner = nullptr;
+    QVBoxLayout* m_channelLay = nullptr;
+    QList<QLayout*> m_channelRowLayouts; /* 预留两行：根行 + 子频道行 */
+    QLabel* m_childBreadcrumb = nullptr;
+    quint64 m_expandedChannel = 0;
+
+    /* 音频面板 */
+    GateSlider* m_gate = nullptr;
+    QComboBox* m_panelInDev = nullptr;
+    QComboBox* m_panelOutDev = nullptr;
+    QCheckBox* m_dspKeyboard = nullptr;
+    QCheckBox* m_dspEchoCancel = nullptr;
+    QCheckBox* m_dspNoise = nullptr;
+    QCheckBox* m_dspDuck = nullptr;
+    QSlider* m_duckAmount = nullptr;
+    QSpinBox* m_duckSpin = nullptr;
+    QPushButton* m_pttBtn = nullptr;
+
+    /* 身份 */
+    QPushButton* m_identityBtn = nullptr;
+    QDialog* m_identityPop = nullptr;
+    QLineEdit* m_nickEdit = nullptr;
+    QCheckBox* m_awayCheck = nullptr;
+    QPushButton* m_themeBtn = nullptr;
+};

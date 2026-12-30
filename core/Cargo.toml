@@ -1,0 +1,21 @@
+[package]
+name = "tomospeak_core"
+version = "0.1.0"
+edition = "2021"
+description = "Rust feature layer of the tomospeak TeamSpeak client, exported as a C ABI library"
+license = "MIT OR Apache-2.0"
+
+[lib]
+name = "tomospeak_core"
+crate-type = ["staticlib", "rlib"]
+
+[dependencies]
+tsclientlib = { git = "https://github.com/ReSpeak/tsclientlib" }
+tokio = { version = "1", features = ["rt-multi-thread", "rt", "sync", "macros", "time", "io-util"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+libc = "0.2"
+
+[[bin]]
+name = "tscli"
+path = "src/bin/tscli.rs"

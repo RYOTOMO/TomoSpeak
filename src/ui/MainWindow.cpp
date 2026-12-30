@@ -1,0 +1,868 @@
+#include "MainWindow.h"
+#include "ui/Theme.h"
+#include "ui/widgets/FlowLayout.h"
+#include "ui/widgets/AvatarChip.h"
+#include "ui/widgets/UserVolumeSlider.h"
+#include <QApplication>
+#include <QCloseEvent>
+#include <QHBoxLayout>
+#include <QJsonArray>
+#include <QJsonDocument>
+#include <QJsonObject>
+#include <QMenu>
+#include <QPainter>
+#include <QPolygon>
+#include <QStyle>
+#include <QTimer>
+#include <QVBoxLayout>
+#include <functional>
+
+namespace {
+
+void repolish(QWidget* w) {
+    w->style()->unpolish(w);
+    w->style()->polish(w);
+}
+
+/* 简易图标绘制（qt6-svg 未安装，用 QPainter 自绘） */
+QIcon makeIcon(std::function<void(QPainter&, const QRect&, const QColor&)> paint,
+               const QColor& color, bool slashed = false) {
+    QPixmap pm(36, 36);
+    pm.fill(Qt::transparent);
+    QPainter p(&pm);
+    p.setRenderHint(QPainter::Antialiasing);
+    paint(p, QRect(6, 6, 24, 24), color);
+    if (slashed) {
+        QPen pen(QColor(210, 15, 57), 3);
+        p.setPen(pen);
+        p.drawLine(4, 32, 32, 4);
+    }
+    return QIcon(pm);
+}
+
+QIcon micIcon(bool muted) {
+    auto paint = [](QPainter& p, const QRect& r, const QColor& c) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(c);
+        p.drawRoundedRect(r.adjusted(r.width() / 3, 0, -r.width() / 3, -r.height() / 2), 5, 5);
+        QPen pen(c, 2.4);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        p.drawArc(r.adjusted(0, -r.height() / 8, 0, 0), 180 * 16, 180 * 16);
+        p.drawLine(QPoint(r.center().x(), r.bottom() - r.height() / 2 + 6),
+                   QPoint(r.center().x(), r.bottom()));
+        p.drawLine(QPoint(r.center().x() - 7, r.bottom()),
+                   QPoint(r.center().x() + 7, r.bottom()));
+    };
+    return makeIcon(paint, QColor(108, 111, 133), muted);
+}
+
+QIcon speakerIcon(bool muted) {
+    auto paint = [muted](QPainter& p, const QRect& r, const QColor& c) {
+        p.setPen(Qt::NoPen);
+        p.setBrush(c);
+        const int w = r.width(), h = r.height();
+        QPolygonF box;
+        box << QPointF(r.left(), r.top() + h * 0.35)
+            << QPointF(r.left() + w * 0.3, r.top() + h * 0.35)
+            << QPointF(r.left() + w * 0.55, r.top())
+            << QPointF(r.left() + w * 0.55, r.bottom())
+            << QPointF(r.left() + w * 0.3, r.bottom() - h * 0.35)
+            << QPointF(r.left(), r.bottom() - h * 0.35);
+        p.drawPolygon(box);
+        QPen pen(c, 2.4);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        if (muted) {
+            /* 静音：画叉 */
+            p.drawLine(QPoint(r.left() + w * 0.65, r.center().y() - 6),
+                       QPoint(r.right(), r.center().y() + 6));
+            p.drawLine(QPoint(r.left() + w * 0.65, r.center().y() + 6),
+                       QPoint(r.right(), r.center().y() - 6));
+        } else {
+            p.drawArc(QRect(r.right() - w * 0.35, r.center().y() - 7, w * 0.25, 14), 300 * 16, 120 * 16);
+            p.drawArc(QRect(r.right() - w * 0.45, r.center().y() - 12, w * 0.35, 24), 290 * 16, 140 * 16);
+        }
+    };
+    return makeIcon(paint, QColor(108, 111, 133));
+}
+
+} // namespace
+
+MainWindow::MainWindow(QWidget* parent)
+    : QMainWindow(parent), m_settings(QSettings::NativeFormat, QSettings::UserScope,
+                                      QStringLiteral("tomospeak"),
+                                      QStringLiteral("tomospeak")) {
+    setWindowTitle(QStringLiteral("Tomospeak"));
+    resize(1080, 720);
+    setObjectName(QStringLiteral("TomospeakWindow"));
+
+    m_backend = new MockBackend(this);
+
+    auto* central = new QWidget(this);
+    central->setObjectName(QStringLiteral("CentralArea"));
+    auto* rootLay = new QHBoxLayout(central);
+    rootLay->setContentsMargins(0, 0, 0, 0);
+    rootLay->setSpacing(0);
+
+    buildSidebar();
+    buildTopBar();
+    buildChannelArea();
+    buildAudioPanel();
+    buildIdentityArea();
+
+    loadSettings();
+
+    rootLay->addWidget(m_sidebar);
+
+    auto* rightCol = new QWidget(this);
+    auto* rightLay = new QVBoxLayout(rightCol);
+    rightLay->setContentsMargins(20, 16, 20, 16);
+    rightLay->setSpacing(14);
+
+    auto* topBar = new QWidget(rightCol);
+    topBar->setObjectName(QStringLiteral("TopBar"));
+    auto* topLay = new QHBoxLayout(topBar);
+    topLay->setContentsMargins(0, 0, 0, 0);
+    topLay->setSpacing(10);
+    topLay->addWidget(m_serverNameBtn);
+    topLay->addWidget(m_addressInput, 1);
+    topLay->addWidget(m_connectBtn);
+    rightLay->addWidget(topBar);
+
+    rightLay->addWidget(m_channelScroll);
+
+    auto* audioPanel = new QWidget(rightCol);
+    audioPanel->setObjectName(QStringLiteral("AudioPanel"));
+    audioPanel->setAttribute(Qt::WA_StyledBackground, true);
+    rightLay->addWidget(audioPanel, 1);
+
+    auto* audioLay = new QVBoxLayout(audioPanel);
+    audioLay->setContentsMargins(18, 16, 18, 16);
+    audioLay->setSpacing(12);
+
+    auto* devRow = new QHBoxLayout;
+    devRow->setSpacing(10);
+    auto* inLbl = new QLabel(QStringLiteral("输入设备"), audioPanel);
+    auto* outLbl = new QLabel(QStringLiteral("输出设备"), audioPanel);
+    devRow->addWidget(inLbl);
+    devRow->addWidget(m_panelInDev, 1);
+    devRow->addSpacing(24);
+    devRow->addWidget(outLbl);
+    devRow->addWidget(m_panelOutDev, 1);
+    audioLay->addLayout(devRow);
+
+    audioLay->addWidget(m_gate);
+
+    auto* dspGrid = new QGridLayout;
+    dspGrid->setHorizontalSpacing(32);
+    dspGrid->setVerticalSpacing(8);
+    dspGrid->addWidget(m_dspKeyboard, 0, 0);
+    dspGrid->addWidget(m_dspEchoCancel, 0, 1);
+    dspGrid->addWidget(m_dspNoise, 1, 0);
+    dspGrid->addWidget(m_dspDuck, 1, 1);
+    audioLay->addLayout(dspGrid);
+
+    auto* duckRow = new QHBoxLayout;
+    duckRow->setSpacing(8);
+    duckRow->addWidget(new QLabel(QStringLiteral("降噪后放置量"), audioPanel));
+    duckRow->addWidget(m_duckAmount, 1);
+    duckRow->addWidget(m_duckSpin);
+    audioLay->addLayout(duckRow);
+
+    auto* pttRow = new QHBoxLayout;
+    pttRow->addWidget(m_pttBtn);
+    pttRow->addStretch(1);
+    audioLay->addLayout(pttRow);
+    audioLay->addStretch(1);
+
+    auto* bottomRow = new QHBoxLayout;
+    bottomRow->addStretch(1);
+    bottomRow->addWidget(m_identityBtn);
+    rightLay->addLayout(bottomRow);
+
+    rootLay->addWidget(rightCol, 1);
+    setCentralWidget(central);
+
+    /* 信号连接 */
+    connect(m_backend, &TsBackend::connected, this, &MainWindow::onConnected);
+    connect(m_backend, &TsBackend::connectFailed, this, &MainWindow::onConnectFailed);
+    connect(m_backend, &TsBackend::disconnected, this, &MainWindow::onDisconnected);
+    connect(m_backend, &TsBackend::channelListUpdated, this, &MainWindow::rebuildChannels);
+    connect(m_backend, &TsBackend::userListUpdated, this, &MainWindow::rebuildUsers);
+    connect(m_backend, &TsBackend::userUpdated, this, &MainWindow::rebuildUsers);
+    connect(m_backend, &TsBackend::userLeft, this, &MainWindow::rebuildUsers);
+    connect(m_backend, &TsBackend::pokeReceived, this, [this](quint64 sender, const QString& text) {
+        Q_UNUSED(sender);
+        toast(text);
+    });
+    connect(m_backend, &TsBackend::micLevel, m_gate, &GateSlider::setLevel);
+    connect(m_backend, &TsBackend::errorOccurred, this, [this](const QString& t) { toast(t); });
+
+    rebuildChannels();
+    rebuildUsers();
+    m_sideStack->setCurrentIndex(1); /* 默认展开态显示用户列表 */
+    if (QCoreApplication::arguments().contains(QStringLiteral("--collapsed")))
+        toggleSidebar();
+
+    /* 默认服务器自动连接 */
+    const int di = defaultIndex();
+    if (di >= 0) {
+        const QString addr = m_history[di].address;
+        const QString pw = m_history[di].password;
+        QTimer::singleShot(300, this, [this, addr, pw] {
+            m_backend->connectToServer(addr, m_nickEdit->text(), pw);
+        });
+    }
+}
+
+void MainWindow::loadSettings() {
+    const QString lastAddr = m_settings.value(QStringLiteral("last/address")).toString();
+    const QString nick = m_settings.value(QStringLiteral("identity/nickname"), QStringLiteral("Arch")).toString();
+    m_nickEdit->setText(nick);
+
+    const QJsonDocument doc = QJsonDocument::fromJson(
+        m_settings.value(QStringLiteral("servers/history")).toString().toUtf8());
+    for (const auto& v : doc.array()) {
+        const QJsonObject o = v.toObject();
+        ServerEntry e;
+        e.address = o.value(QStringLiteral("address")).toString();
+        e.password = o.value(QStringLiteral("password")).toString();
+        e.serverName = o.value(QStringLiteral("serverName")).toString();
+        e.isDefault = o.value(QStringLiteral("isDefault")).toBool();
+        m_history << e;
+    }
+    m_addressInput->setText(lastAddr);
+}
+
+void MainWindow::saveHistory() {
+    QJsonArray arr;
+    for (const auto& e : m_history) {
+        QJsonObject o;
+        o.insert(QStringLiteral("address"), e.address);
+        o.insert(QStringLiteral("password"), e.password);
+        o.insert(QStringLiteral("serverName"), e.serverName);
+        o.insert(QStringLiteral("isDefault"), e.isDefault);
+        arr << o;
+    }
+    m_settings.setValue(QStringLiteral("servers/history"),
+                        QString::fromUtf8(QJsonDocument(arr).toJson(QJsonDocument::Compact)));
+}
+
+int MainWindow::defaultIndex() const {
+    for (int i = 0; i < m_history.size(); ++i)
+        if (m_history[i].isDefault)
+            return i;
+    return -1;
+}
+
+void MainWindow::setDefaultServer(int index) {
+    for (int i = 0; i < m_history.size(); ++i)
+        m_history[i].isDefault = (i == index);
+    saveHistory();
+    m_serverNameBtn->setProperty("isDefault", index >= 0 ? "true" : "false");
+    repolish(m_serverNameBtn);
+    toast(index >= 0 ? QStringLiteral("已将 %1 设为默认服务器，启动时自动连接")
+                           .arg(m_history[index].serverName)
+                     : QStringLiteral("已取消默认服务器"));
+}
+
+void MainWindow::rememberConnected(const QString& address) {
+    for (int i = 0; i < m_history.size(); ++i) {
+        if (m_history[i].address == address)
+            return; /* 已存在，不重复记录 */
+    }
+    ServerEntry e;
+    e.address = address;
+    m_history.prepend(e);
+    saveHistory();
+}
+
+/* ---------------- 顶栏 ---------------- */
+
+void MainWindow::buildTopBar() {
+    m_serverNameBtn = new QPushButton(this);
+    m_serverNameBtn->setObjectName(QStringLiteral("ServerNameButton"));
+    m_serverNameBtn->setProperty("isDefault", "false");
+    m_serverNameBtn->setToolTip(QStringLiteral("点击设为默认服务器（启动自动连接）"));
+    m_serverNameBtn->setVisible(false);
+    connect(m_serverNameBtn, &QPushButton::clicked, this, [this] {
+        const QString addr = m_addressInput->text().trimmed();
+        for (int i = 0; i < m_history.size(); ++i) {
+            if (m_history[i].address == addr) {
+                setDefaultServer(m_history[i].isDefault ? -1 : i);
+                return;
+            }
+        }
+        /* 首次连接成功后还没来得及写入历史 */
+        ServerEntry e;
+        e.address = addr;
+        e.serverName = m_backend->serverName();
+        m_history.prepend(e);
+        saveHistory();
+        setDefaultServer(0);
+    });
+
+    m_addressInput = new QLineEdit(this);
+    m_addressInput->setObjectName(QStringLiteral("AddressInput"));
+    m_addressInput->setPlaceholderText(QStringLiteral("输入服务器地址，如 ts.example.com:9987"));
+    m_addressInput->setClearButtonEnabled(true);
+    connect(m_addressInput, &QLineEdit::returnPressed, this, &MainWindow::onConnectClicked);
+
+    m_connectBtn = new QPushButton(QStringLiteral("连接"), this);
+    m_connectBtn->setObjectName(QStringLiteral("ConnectButton"));
+    m_connectBtn->setProperty("variant", "primary");
+    connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
+}
+
+void MainWindow::onConnectClicked() {
+    if (m_backend->isConnected()) {
+        m_backend->disconnect();
+        return;
+    }
+    const QString addr = m_addressInput->text().trimmed();
+    if (addr.isEmpty()) {
+        showHistoryPopup();
+        return;
+    }
+    /* 查历史，取该服务器记忆的密码 */
+    QString password;
+    for (const auto& e : m_history)
+        if (e.address == addr)
+            password = e.password;
+    m_backend->connectToServer(addr, m_nickEdit->text(), password);
+}
+
+void MainWindow::showHistoryPopup() {
+    if (m_history.isEmpty())
+        return;
+    auto* pop = new QDialog(this, Qt::Popup | Qt::FramelessWindowHint);
+    pop->setAttribute(Qt::WA_DeleteOnClose);
+    auto* lay = new QVBoxLayout(pop);
+    lay->setContentsMargins(6, 6, 6, 6);
+    auto* list = new QListWidget(pop);
+    list->setObjectName(QStringLiteral("HistoryList"));
+    for (const auto& e : m_history)
+        list->addItem(e.serverName.isEmpty() ? e.address
+                                             : QStringLiteral("%1  ·  %2").arg(e.serverName, e.address));
+    list->setFixedHeight(qMin(list->count(), 4) * 36 + 8); /* 最多显示 4 条 */
+    lay->addWidget(list);
+    pop->move(m_addressInput->mapToGlobal(QPoint(0, m_addressInput->height() + 4)));
+    pop->setFixedWidth(m_addressInput->width());
+    connect(list, &QListWidget::itemClicked, this, [this, pop, list](QListWidgetItem* it) {
+        const int row = list->row(it);
+        m_addressInput->setText(m_history[row].address);
+        pop->accept();
+        onConnectClicked(); /* 选中即连接，密码从历史带出 */
+    });
+    pop->exec();
+}
+
+void MainWindow::onConnected(const QString& serverName) {
+    m_serverNameBtn->setText(serverName);
+    m_serverNameBtn->setVisible(true);
+    m_connectBtn->setText(QStringLiteral("断开"));
+    rememberConnected(m_addressInput->text().trimmed());
+    /* 更新历史里的服务器名 */
+    const QString addr = m_addressInput->text().trimmed();
+    for (auto& e : m_history)
+        if (e.address == addr && e.serverName.isEmpty())
+            e.serverName = serverName;
+    saveHistory();
+    m_settings.setValue(QStringLiteral("last/address"), addr);
+    m_serverNameBtn->setProperty("isDefault", defaultIndex() >= 0 &&
+                                                  m_history[defaultIndex()].address == addr
+                                              ? "true"
+                                              : "false");
+    repolish(m_serverNameBtn);
+}
+
+void MainWindow::onConnectFailed(const QString& reason) {
+    toast(QStringLiteral("连接失败：%1").arg(reason));
+}
+
+void MainWindow::onDisconnected(const QString& reason) {
+    Q_UNUSED(reason);
+    m_serverNameBtn->setVisible(false);
+    m_connectBtn->setText(QStringLiteral("连接"));
+}
+
+/* ---------------- 频道区 ---------------- */
+
+void MainWindow::buildChannelArea() {
+    m_channelScroll = new QScrollArea(this);
+    m_channelScroll->setObjectName(QStringLiteral("ChannelArea"));
+    m_channelScroll->setWidgetResizable(true);
+    m_channelScroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
+    m_channelScroll->setFixedHeight(108); /* 预留两行，多了滚动 */
+
+    m_channelInner = new QWidget;
+    m_channelInner->setAttribute(Qt::WA_StyledBackground, true);
+    m_channelLay = new QVBoxLayout(m_channelInner);
+    m_channelLay->setContentsMargins(4, 4, 4, 4);
+    m_channelLay->setSpacing(6);
+
+    auto* row0 = new QWidget(m_channelInner);
+    auto* row0Lay = new QHBoxLayout(row0);
+    row0Lay->setContentsMargins(0, 0, 0, 0);
+    m_channelRowLayouts << new FlowLayout(nullptr, 0, 6);
+    row0Lay->addLayout(m_channelRowLayouts[0], 1);
+    row0Lay->addStretch(0);
+    m_channelLay->addWidget(row0);
+
+    auto* row1 = new QWidget(m_channelInner);
+    auto* row1Lay = new QHBoxLayout(row1);
+    row1Lay->setContentsMargins(0, 0, 0, 0);
+    m_childBreadcrumb = new QLabel(row1);
+    m_childBreadcrumb->setObjectName(QStringLiteral("ChildBreadcrumb"));
+    m_childBreadcrumb->setVisible(false);
+    row1Lay->addWidget(m_childBreadcrumb);
+    auto* childFlow = new FlowLayout(nullptr, 0, 6);
+    m_channelRowLayouts << childFlow;
+    row1Lay->addLayout(childFlow, 1);
+    row1Lay->addStretch(0);
+    m_channelLay->addWidget(row1);
+
+    m_channelLay->addStretch(1);
+    m_channelScroll->setWidget(m_channelInner);
+}
+
+QPushButton* MainWindow::makeChannelChip(const TsChannelInfo& c) {
+    auto* chip = new QPushButton(c.name, m_channelInner);
+    chip->setObjectName(QStringLiteral("ChannelChip"));
+    chip->setCheckable(true);
+    chip->setCursor(Qt::PointingHandCursor);
+    chip->setToolTip(c.hasPassword ? QStringLiteral("需要密码") : c.name);
+    chip->setChecked(c.id == m_backend->currentChannel());
+    connect(chip, &QPushButton::clicked, this, [this, c] {
+        if (c.id != m_backend->currentChannel())
+            m_backend->enterChannel(c.id);
+        /* 有子频道就展开到第二行 */
+        bool hasChildren = false;
+        for (const auto& ch : m_backend->channels())
+            if (ch.parentId == c.id)
+                hasChildren = true;
+        m_expandedChannel = hasChildren ? c.id : 0;
+        rebuildChannels();
+    });
+    chip->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(chip, &QPushButton::customContextMenuRequested, chip,
+            [this, c, chip](const QPoint& pos) { showChannelContextMenu(chip, c); });
+    return chip;
+}
+
+void MainWindow::rebuildChannels() {
+    /* 清空两行 */
+    for (auto* lay : m_channelRowLayouts) {
+        while (QLayoutItem* it = lay->takeAt(0)) {
+            if (QWidget* w = it->widget())
+                w->deleteLater();
+            delete it;
+        }
+    }
+    const auto& chans = m_backend->channels();
+    for (const auto& c : chans) {
+        if (c.parentId == 0)
+            m_channelRowLayouts[0]->addWidget(makeChannelChip(c));
+    }
+    if (m_expandedChannel) {
+        int children = 0;
+        QString parentName;
+        for (const auto& c : chans) {
+            if (c.parentId == m_expandedChannel) {
+                m_channelRowLayouts[1]->addWidget(makeChannelChip(c));
+                children++;
+            }
+            if (c.id == m_expandedChannel)
+                parentName = c.name;
+        }
+        m_childBreadcrumb->setVisible(children > 0);
+        m_childBreadcrumb->setText(QStringLiteral("%1 › 子频道").arg(parentName));
+    } else {
+        m_childBreadcrumb->setVisible(false);
+    }
+}
+
+void MainWindow::showChannelContextMenu(QWidget* parent, const TsChannelInfo& c) {
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("TsMenu"));
+    auto stub = [&menu](const QString& text) {
+        auto* a = menu.addAction(text);
+        a->setEnabled(false);
+        return a;
+    };
+    stub(QStringLiteral("打开文件浏览器"));
+    stub(QStringLiteral("设置 3D 音效"));
+    stub(QStringLiteral("编辑频道"));
+    stub(QStringLiteral("删除频道"));
+    menu.addSeparator();
+    stub(QStringLiteral("创建子频道"));
+    stub(QStringLiteral("创建频道"));
+    menu.exec(parent->mapToGlobal(parent->rect().center()));
+    Q_UNUSED(c);
+}
+
+/* ---------------- 侧边栏 ---------------- */
+
+void MainWindow::buildSidebar() {
+    m_sidebar = new QWidget(this);
+    m_sidebar->setObjectName(QStringLiteral("Sidebar"));
+    m_sidebar->setProperty("collapsed", "false");
+    m_sidebar->setFixedWidth(300);
+    m_sidebar->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto* lay = new QVBoxLayout(m_sidebar);
+    lay->setContentsMargins(8, 8, 8, 8);
+    lay->setSpacing(8);
+
+    m_collapseBtn = new QPushButton(m_sidebar);
+    m_collapseBtn->setObjectName(QStringLiteral("CollapseButton"));
+    m_collapseBtn->setFixedSize(36, 28);
+    m_collapseBtn->setCursor(Qt::PointingHandCursor);
+    m_collapseBtn->setText(QStringLiteral("«"));
+    connect(m_collapseBtn, &QPushButton::clicked, this, &MainWindow::toggleSidebar);
+    lay->addWidget(m_collapseBtn, 0, Qt::AlignLeft);
+
+    m_sideStack = new QStackedWidget(m_sidebar);
+    lay->addWidget(m_sideStack, 1);
+
+    /* 折叠页：头像列 */
+    m_avatarRailScroll = new QScrollArea(m_sideStack);
+    m_avatarRailScroll->setWidgetResizable(true);
+    m_avatarRailScroll->setFrameShape(QFrame::NoFrame);
+    m_avatarRailInner = new QWidget;
+    m_avatarRailLay = new QVBoxLayout(m_avatarRailInner);
+    m_avatarRailLay->setContentsMargins(0, 0, 0, 0);
+    m_avatarRailLay->setSpacing(6);
+    m_avatarRailLay->addStretch(1);
+    m_avatarRailScroll->setWidget(m_avatarRailInner);
+    m_sideStack->addWidget(m_avatarRailScroll);
+
+    /* 展开页：用户行列表 */
+    m_userListScroll = new QScrollArea(m_sideStack);
+    m_userListScroll->setWidgetResizable(true);
+    m_userListScroll->setFrameShape(QFrame::NoFrame);
+    m_userListInner = new QWidget;
+    m_userListLay = new QVBoxLayout(m_userListInner);
+    m_userListLay->setContentsMargins(0, 0, 0, 0);
+    m_userListLay->setSpacing(4);
+    m_userListLay->addStretch(1);
+    m_userListScroll->setWidget(m_userListInner);
+    m_sideStack->addWidget(m_userListScroll);
+
+    /* 底部：设备选择 + 静音开关 */
+    auto* bottom = new QWidget(m_sidebar);
+    bottom->setObjectName(QStringLiteral("SidebarBottom"));
+    auto* bottomLay = new QVBoxLayout(bottom);
+    bottomLay->setContentsMargins(0, 0, 0, 0);
+    bottomLay->setSpacing(6);
+
+    m_sideInDev = new QComboBox(bottom);
+    m_sideOutDev = new QComboBox(bottom);
+    m_sideInDev->setObjectName(QStringLiteral("DeviceCombo"));
+    m_sideOutDev->setObjectName(QStringLiteral("DeviceCombo"));
+    bottomLay->addWidget(m_sideInDev);
+    bottomLay->addWidget(m_sideOutDev);
+
+    auto* muteRow = new QHBoxLayout;
+    muteRow->setSpacing(6);
+    m_micToggle = new QPushButton(bottom);
+    m_micToggle->setObjectName(QStringLiteral("MuteToggle"));
+    m_micToggle->setCheckable(true);
+    m_micToggle->setIcon(micIcon(false));
+    m_micToggle->setToolTip(QStringLiteral("麦克风静音"));
+    m_spkToggle = new QPushButton(bottom);
+    m_spkToggle->setObjectName(QStringLiteral("MuteToggle"));
+    m_spkToggle->setCheckable(true);
+    m_spkToggle->setIcon(speakerIcon(false));
+    m_spkToggle->setToolTip(QStringLiteral("扬声器静音"));
+    muteRow->addWidget(m_micToggle);
+    muteRow->addWidget(m_spkToggle);
+    muteRow->addStretch(1);
+    bottomLay->addLayout(muteRow);
+    lay->addWidget(bottom);
+}
+
+void MainWindow::toggleSidebar() {
+    m_collapsed = !m_collapsed;
+    m_sidebar->setProperty("collapsed", m_collapsed ? "true" : "false");
+    repolish(m_sidebar);
+    m_sideStack->setCurrentIndex(m_collapsed ? 0 : 1);
+    m_collapseBtn->setText(m_collapsed ? QStringLiteral("»") : QStringLiteral("«"));
+    m_sideInDev->setVisible(!m_collapsed);
+    m_sideOutDev->setVisible(!m_collapsed);
+    m_sidebar->setFixedWidth(m_collapsed ? 64 : 300);
+}
+
+QWidget* MainWindow::makeUserRow(const TsUserInfo& u) {
+    auto* row = new QWidget(m_userListInner);
+    row->setObjectName(QStringLiteral("UserRow"));
+    row->setAttribute(Qt::WA_StyledBackground, true);
+
+    auto* lay = new QVBoxLayout(row);
+    lay->setContentsMargins(6, 5, 6, 5);
+    lay->setSpacing(2);
+
+    auto* top = new QHBoxLayout;
+    top->setSpacing(8);
+    auto* avatar = new AvatarChip(row);
+    avatar->setNickname(u.nickname);
+    avatar->setTalking(u.talking);
+    top->addWidget(avatar);
+
+    auto* nick = new QLabel(u.nickname, row);
+    nick->setObjectName(QStringLiteral("UserNick"));
+    if (u.away)
+        nick->setText(nick->text() + QStringLiteral("  (离开)"));
+    top->addWidget(nick, 1);
+
+    auto* pokeBtn = new QPushButton(QStringLiteral("戳"), row);
+    pokeBtn->setObjectName(QStringLiteral("PokeButton"));
+    pokeBtn->setFixedHeight(26);
+    pokeBtn->setCursor(Qt::PointingHandCursor);
+    pokeBtn->setToolTip(QStringLiteral("戳一下"));
+    connect(pokeBtn, &QPushButton::clicked, this, [this, u] { m_backend->poke(u.id); });
+    top->addWidget(pokeBtn);
+
+    lay->addLayout(top);
+
+    auto* vol = new UserVolumeSlider(row);
+    vol->setUserId(u.id);
+    connect(vol, &UserVolumeSlider::volumeChanged, this,
+            [this](quint64 id, float db) { m_backend->setUserVolume(id, db); });
+    lay->addWidget(vol);
+
+    row->setContextMenuPolicy(Qt::CustomContextMenu);
+    connect(row, &QWidget::customContextMenuRequested, row,
+            [this, u, row](const QPoint& pos) { showUserContextMenu(row, u); });
+    return row;
+}
+
+void MainWindow::rebuildUsers() {
+    /* 展开页 */
+    while (QLayoutItem* it = m_userListLay->takeAt(0)) {
+        if (QWidget* w = it->widget())
+            w->deleteLater();
+        delete it;
+    }
+    m_userListLay->addStretch(1);
+    const quint64 cur = m_backend->currentChannel();
+    for (const auto& u : m_backend->users()) {
+        if (u.channelId == cur)
+            m_userListLay->insertWidget(m_userListLay->count() - 1, makeUserRow(u));
+    }
+    rebuildAvatarRail();
+}
+
+void MainWindow::rebuildAvatarRail() {
+    while (QLayoutItem* it = m_avatarRailLay->takeAt(0)) {
+        if (QWidget* w = it->widget())
+            w->deleteLater();
+        delete it;
+    }
+    m_avatarRailLay->addStretch(1);
+    const quint64 cur = m_backend->currentChannel();
+    for (const auto& u : m_backend->users()) {
+        if (u.channelId != cur)
+            continue;
+        auto* chip = new AvatarChip(m_avatarRailInner);
+        chip->setNickname(u.nickname);
+        chip->setTalking(u.talking);
+        chip->setContextMenuPolicy(Qt::CustomContextMenu);
+        connect(chip, &QWidget::customContextMenuRequested, chip,
+                [this, u](const QPoint& pos) {
+                    /* 折叠态右键菜单直接给完整菜单 */
+                    QWidget* origin = qobject_cast<QWidget*>(sender());
+                    if (origin)
+                        showUserContextMenu(origin, u);
+                });
+        m_avatarRailLay->insertWidget(m_avatarRailLay->count() - 1, chip, 0, Qt::AlignHCenter);
+    }
+}
+
+void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
+    QMenu menu(this);
+    menu.setObjectName(QStringLiteral("TsMenu"));
+    auto stub = [&menu](const QString& text) {
+        auto* a = menu.addAction(text);
+        a->setEnabled(false);
+        return a;
+    };
+    stub(QStringLiteral("开始文字聊天"));
+    stub(QStringLiteral("戳一下")); /* 已外置到行内按钮，此处保留入口 */
+    stub(QStringLiteral("调整音量")); /* 已外置到行内滑条 */
+    stub(QStringLiteral("修改简介"));
+    stub(QStringLiteral("优先发言人"));
+    menu.addSeparator();
+    stub(QStringLiteral("加为好友"));
+    stub(QStringLiteral("加入屏蔽列表"));
+    menu.addSeparator();
+    stub(QStringLiteral("设置服务器组"));
+    stub(QStringLiteral("设置频道组"));
+    stub(QStringLiteral("权限"));
+    menu.addSeparator();
+    stub(QStringLiteral("将此用户踢出服务器"));
+    stub(QStringLiteral("封禁用户"));
+    stub(QStringLiteral("静音此用户"));
+    stub(QStringLiteral("客户端连接信息"));
+    menu.exec(parent->mapToGlobal(QPoint(parent->width() + 2, parent->rect().center().y() - menu.sizeHint().height() / 2)));
+    Q_UNUSED(u);
+}
+
+/* ---------------- 音频面板 ---------------- */
+
+void MainWindow::buildAudioPanel() {
+    m_gate = new GateSlider(this);
+    m_gate->setObjectName(QStringLiteral("GateSlider"));
+    connect(m_gate, &GateSlider::thresholdChanged, this, [this](float db) {
+        m_settings.setValue(QStringLiteral("audio/gateThreshold"), double(db));
+    });
+    m_gate->setThresholdDb(float(m_settings.value(QStringLiteral("audio/gateThreshold"), -30).toDouble()));
+
+    m_panelInDev = new QComboBox(this);
+    m_panelOutDev = new QComboBox(this);
+    m_panelInDev->setObjectName(QStringLiteral("DeviceCombo"));
+    m_panelOutDev->setObjectName(QStringLiteral("DeviceCombo"));
+
+    m_dspKeyboard = new QCheckBox(QStringLiteral("抑制键盘声"), this);
+    m_dspEchoCancel = new QCheckBox(QStringLiteral("回声消除"), this);
+    m_dspNoise = new QCheckBox(QStringLiteral("消除背景噪音"), this);
+    m_dspDuck = new QCheckBox(QStringLiteral("回声抑制 [闪避]"), this);
+    for (auto* c : {m_dspKeyboard, m_dspEchoCancel, m_dspNoise, m_dspDuck})
+        c->setObjectName(QStringLiteral("DspCheck"));
+    m_dspKeyboard->setChecked(true);
+    m_dspEchoCancel->setChecked(true);
+    m_dspNoise->setChecked(true);
+    m_dspDuck->setChecked(true);
+
+    m_duckAmount = new QSlider(Qt::Horizontal, this);
+    m_duckAmount->setRange(0, 40);
+    m_duckAmount->setValue(10);
+    m_duckSpin = new QSpinBox(this);
+    m_duckSpin->setRange(0, 40);
+    m_duckSpin->setValue(10);
+    m_duckSpin->setSuffix(QStringLiteral(" dB"));
+    connect(m_duckAmount, &QSlider::valueChanged, m_duckSpin, &QSpinBox::setValue);
+    connect(m_duckSpin, &QSpinBox::valueChanged, m_duckAmount, &QSlider::setValue);
+
+    m_pttBtn = new QPushButton(QStringLiteral("按键说话"), this);
+    m_pttBtn->setObjectName(QStringLiteral("PttButton"));
+    m_pttBtn->setCheckable(true);
+    m_pttBtn->setToolTip(QStringLiteral("开启后仍遵循音量门逻辑"));
+    connect(m_pttBtn, &QPushButton::toggled, this, [this](bool on) {
+        m_pttBtn->setText(on ? QStringLiteral("按键说话（按住 F8）") : QStringLiteral("按键说话"));
+        m_settings.setValue(QStringLiteral("audio/ptt"), on);
+    });
+    m_pttBtn->setChecked(m_settings.value(QStringLiteral("audio/ptt"), false).toBool());
+
+    /* 设备下拉：侧边栏与操作面板共用同一数据源 */
+    for (auto* combo : {m_panelInDev, m_sideInDev}) {
+        combo->addItems(m_backend->inputDevices());
+        connect(combo, &QComboBox::currentTextChanged, this,
+                [this](const QString& d) { m_backend->setInputDevice(d); });
+    }
+    for (auto* combo : {m_panelOutDev, m_sideOutDev}) {
+        combo->addItems(m_backend->outputDevices());
+        connect(combo, &QComboBox::currentTextChanged, this,
+                [this](const QString& d) { m_backend->setOutputDevice(d); });
+    }
+
+    connect(m_micToggle, &QPushButton::toggled, this, [this](bool on) {
+        m_micToggle->setIcon(micIcon(on));
+        m_backend->setInputMute(on);
+    });
+    connect(m_spkToggle, &QPushButton::toggled, this, [this](bool on) {
+        m_spkToggle->setIcon(speakerIcon(on));
+        m_backend->setOutputMute(on);
+    });
+}
+
+/* ---------------- 身份区 ---------------- */
+
+void MainWindow::buildIdentityArea() {
+    m_identityBtn = new QPushButton(this);
+    m_identityBtn->setObjectName(QStringLiteral("IdentityButton"));
+    m_identityBtn->setFixedSize(36, 36);
+    m_identityBtn->setCursor(Qt::PointingHandCursor);
+    connect(m_identityBtn, &QPushButton::clicked, this, &MainWindow::showIdentityPopover);
+
+    m_identityPop = new QDialog(this, Qt::Popup | Qt::FramelessWindowHint);
+    m_identityPop->setObjectName(QStringLiteral("IdentityPopover"));
+    m_identityPop->setAttribute(Qt::WA_StyledBackground, true);
+    auto* lay = new QVBoxLayout(m_identityPop);
+    lay->setContentsMargins(16, 16, 16, 16);
+    lay->setSpacing(10);
+
+    m_nickEdit = new QLineEdit(m_identityPop);
+    m_nickEdit->setObjectName(QStringLiteral("NicknameInput"));
+    m_nickEdit->setPlaceholderText(QStringLiteral("昵称"));
+    connect(m_nickEdit, &QLineEdit::editingFinished, this, [this] {
+        m_backend->setNickname(m_nickEdit->text());
+        m_settings.setValue(QStringLiteral("identity/nickname"), m_nickEdit->text());
+    });
+
+    m_awayCheck = new QCheckBox(QStringLiteral("离开状态"), m_identityPop);
+    m_awayCheck->setObjectName(QStringLiteral("DspCheck"));
+    connect(m_awayCheck, &QCheckBox::toggled, this,
+            [this](bool on) { m_backend->setAway(on); });
+
+    m_themeBtn = new QPushButton(m_identityPop);
+    m_themeBtn->setObjectName(QStringLiteral("PttButton"));
+    connect(m_themeBtn, &QPushButton::clicked, this, [this] {
+        Theme::instance().apply(Theme::instance().current() == QStringLiteral("light")
+                                    ? QStringLiteral("dark")
+                                    : QStringLiteral("light"));
+        m_themeBtn->setText(Theme::instance().current() == QStringLiteral("light")
+                                ? QStringLiteral("切换深色")
+                                : QStringLiteral("切换浅色"));
+        m_settings.setValue(QStringLiteral("ui/theme"), Theme::instance().current());
+        update();
+    });
+
+    lay->addWidget(new QLabel(QStringLiteral("用户身份"), m_identityPop));
+    lay->addWidget(m_nickEdit);
+    lay->addWidget(m_awayCheck);
+    lay->addWidget(m_themeBtn);
+    lay->addStretch(1);
+    m_identityPop->setFixedWidth(220);
+
+    /* 身份按钮显示昵称首字母 */
+    auto syncIdentity = [this] {
+        const QString n = m_nickEdit->text().trimmed();
+        m_identityBtn->setText(n.isEmpty() ? QStringLiteral("?")
+                                           : QString(n.at(0)).toUpper());
+        m_identityBtn->setToolTip(QStringLiteral("%1 · 用户身份").arg(n));
+    };
+    connect(m_nickEdit, &QLineEdit::textChanged, this, syncIdentity);
+    connect(m_nickEdit, &QLineEdit::editingFinished, this, syncIdentity);
+}
+
+void MainWindow::showIdentityPopover() {
+    m_themeBtn->setText(Theme::instance().current() == QStringLiteral("light")
+                            ? QStringLiteral("切换深色")
+                            : QStringLiteral("切换浅色"));
+    m_identityPop->move(m_identityBtn->mapToGlobal(
+        QPoint(m_identityBtn->width() - m_identityPop->width(),
+               -m_identityPop->sizeHint().height() - 8)));
+    m_identityPop->show();
+}
+
+/* ---------------- 通用 ---------------- */
+
+void MainWindow::toast(const QString& text) {
+    auto* label = new QLabel(text, this);
+    label->setObjectName(QStringLiteral("Toast"));
+    label->setAttribute(Qt::WA_DeleteOnClose);
+    label->setAttribute(Qt::WA_StyledBackground, true);
+    label->setFixedWidth(qMin(420, fontMetrics().horizontalAdvance(text) + 32));
+    label->adjustSize();
+    label->move((width() - label->width()) / 2, height() - 72);
+    label->show();
+    QTimer::singleShot(2600, label, &QWidget::close);
+}
+
+void MainWindow::closeEvent(QCloseEvent* e) {
+    m_settings.setValue(QStringLiteral("last/address"), m_addressInput->text().trimmed());
+    m_settings.setValue(QStringLiteral("identity/nickname"), m_nickEdit->text());
+    QMainWindow::closeEvent(e);
+}

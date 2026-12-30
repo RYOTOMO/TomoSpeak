@@ -1,0 +1,117 @@
+/*
+ * tomospeak - C ABI contract between the Rust feature layer (core/) and the
+ * Qt Widgets UI layer (src/).
+ *
+ * Rules:
+ *  - All strings are UTF-8, NUL-terminated, owned by the core unless stated
+ *    otherwise. Pointers in event structs are only valid for the duration of
+ *    the callback invocation.
+ *  - Events are delivered on the core's own thread; the UI side must queue
+ *    them and marshal to the GUI thread before touching any widget.
+ *  - Commands are thread-safe: they may be called from any thread.
+ *  - Functions returning int return 0 on success, non-zero on failure; call
+ *    ts_last_error() for a human-readable description.
+ */
+#ifndef TOMOSPEAK_H
+#define TOMOSPEAK_H
+
+#include <stdint.h>
+#include <stdbool.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+typedef struct TsCore TsCore;
+
+typedef enum {
+    TsEvent_Connected = 0,       /* text = server name                    */
+    TsEvent_ConnectFailed,       /* text = error description              */
+    TsEvent_Disconnected,        /* text = reason (may be NULL)           */
+    TsEvent_ServerUpdated,       /* text = server name                    */
+    TsEvent_ChannelListUpdated,  /* channels = full list                  */
+    TsEvent_UserListUpdated,     /* users = all visible users             */
+    TsEvent_UserUpdated,         /* users = 1 entry, target_id = user id  */
+    TsEvent_UserLeft,            /* target_id = user id                   */
+    TsEvent_MessageReceived,     /* text = message, target_id = sender id */
+    TsEvent_PokeReceived,        /* text = poke message                   */
+    TsEvent_MicLevel,            /* level = current input level (0..1)    */
+    TsEvent_Error,               /* text = error description              */
+} TsEventKind;
+
+typedef struct TsChannel {
+    uint64_t id;
+    uint64_t parent_id;      /* 0 = root level                    */
+    int32_t  order;          /* sibling sort order                */
+    uint32_t user_count;
+    bool     has_password;
+    const char* name;        /* UTF-8, valid during callback only */
+} TsChannel;
+
+typedef struct TsUser {
+    uint64_t id;
+    uint64_t channel_id;
+    const char* nickname;    /* UTF-8, valid during callback only */
+    bool input_muted;        /* their mic                         */
+    bool output_muted;       /* their speakers                    */
+    bool away;
+    bool talking;            /* speaking right now                */
+} TsUser;
+
+typedef struct TsEvent {
+    TsEventKind    kind;
+    const char*    text;         /* may be NULL                    */
+    uint64_t       target_id;    /* user or channel id, may be 0   */
+    float          level;        /* TsEvent_MicLevel only          */
+    const TsChannel* channels;   /* array, valid during callback   */
+    uint32_t         channel_count;
+    const TsUser*    users;       /* array, valid during callback   */
+    uint32_t         user_count;
+} TsEvent;
+
+/* Called by the core whenever something happens. Re-entrancy is not
+ * allowed: do not call back into the core from inside the callback. */
+typedef void (*TsEventCallback)(const TsEvent* event, void* userdata);
+
+/* Lifecycle -------------------------------------------------------------*/
+TsCore* ts_core_create(TsEventCallback cb, void* userdata);
+void    ts_core_destroy(TsCore*);
+
+/* Connection ------------------------------------------------------------*/
+/* address: "host[:port]"; password may be NULL. Returns 0 once the
+ * connection attempt was started (not necessarily established). */
+int  ts_connect(TsCore* core, const char* address, const char* nickname,
+                const char* password);
+void ts_disconnect(TsCore* core);
+bool ts_is_connected(TsCore* core);
+
+/* Own client ------------------------------------------------------------*/
+void ts_set_input_mute(TsCore* core, bool muted);
+void ts_set_output_mute(TsCore* core, bool muted);
+void ts_set_away(TsCore* core, bool away);
+int  ts_set_nickname(TsCore* core, const char* nickname);
+int  ts_set_client_description(TsCore* core, const char* description);
+
+/* Channels --------------------------------------------------------------*/
+int ts_enter_channel(TsCore* core, uint64_t channel_id);
+int ts_create_channel(TsCore* core, const char* name, uint64_t parent_id);
+int ts_edit_channel(TsCore* core, uint64_t channel_id, const char* name);
+int ts_delete_channel(TsCore* core, uint64_t channel_id);
+
+/* Interaction with other users ------------------------------------------*/
+int ts_send_channel_message(TsCore* core, const char* text);
+int ts_send_private_message(TsCore* core, uint64_t client_id, const char* text);
+int ts_poke(TsCore* core, uint64_t client_id);
+/* Local (client-side only) volume adjustment for one user, in dB. */
+int ts_set_user_volume(TsCore* core, uint64_t client_id, float db);
+int ts_mute_user(TsCore* core, uint64_t client_id, bool muted);
+int ts_kick_user(TsCore* core, uint64_t client_id, const char* reason);
+int ts_ban_user(TsCore* core, uint64_t client_id, const char* reason);
+
+/* Queries ---------------------------------------------------------------*/
+const char* ts_last_error(TsCore* core);
+
+#ifdef __cplusplus
+}
+#endif
+#endif /* TOMOSPEAK_H */

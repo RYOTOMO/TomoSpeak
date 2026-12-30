@@ -1,0 +1,1288 @@
+/* ==========================================================================
+ * TomoSpeak Client — Qt Style Sheet template
+ * --------------------------------------------------------------------------
+ * 来源：/home/archtomo/project/web-tracking/src/index.css（Catppuccin 设计系统）
+ * 生成方式：
+ *   - 颜色全部写成 at 占位符（符号 @ 包裹 token 键名），运行时由 C++ 的
+ *     Theme 类从 styles/theme-light.json（Catppuccin Latte）或
+ *     styles/theme-dark.json（Catppuccin Mocha）读取 token 后做字符串替换；
+ *   - font-stack 占位符单独保留，由 Theme::fontStack() 注入
+ *     （Inter + 中文回退字体）；
+ *   - 颜色占位符只出现在 color / background-color / border（颜色部分）/
+ *     alternate-background-color / selection-background-color 中，
+ *     且键名与两套 JSON 的 token 一一对应。
+ *
+ * 约定与限制：
+ *   - QSS 不支持 CSS 变量、透明混色函数、多层阴影、transform、opacity、
+ *     transition 与焦点外框属性；阴影由 C++ 用 QGraphicsDropShadowEffect 实现
+ *     （颜色取 shadow-color），悬停/按下位移用 padding-top: 1px 模拟，
+ *     禁用态用 overlay0 / mantle 等低对比颜色模拟 0.55 透明度，
+ *     焦点用“2px 实线 accent 边框”模拟 outline。
+ *   - QWidget 子类容器（#TopBar / #Sidebar / #IdentityPopover / #UserRow 等）
+ *     需要 C++ 侧设置 Qt::WA_StyledBackground 才能完整绘制背景与圆角。
+ *   - 动态属性（isDefault / collapsed / error）变化后需要
+ *     unpolish + polish 才能让 QSS 重新匹配。
+ *   - QMenu / QToolTip 的圆角需要窗口透明背景 + FramelessWindowHint。
+ * ========================================================================== */
+
+/* ---------- 全局基础 ---------- */
+
+QWidget {
+    color: @text@;
+    font-family: @font-stack@;
+    font-size: 13px;
+}
+
+QLabel {
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+}
+
+QLabel:disabled {
+    color: @overlay0@;
+}
+
+/* ---------- 顶栏 ---------- */
+
+#TopBar {
+    background-color: @mantle@;
+    border: none;
+    border-bottom: 1px solid @border@;
+    padding: 12px 16px;
+    min-height: 64px;
+}
+
+/* ---------- 输入框 ---------- */
+
+QLineEdit {
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0 10px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @base@;
+    color: @text@;
+    font-size: 13px;
+    selection-background-color: @accent@;
+}
+
+QLineEdit:hover {
+    border: 1px solid @border-hover@;
+}
+
+QLineEdit:focus {
+    border: 2px solid @accent@;
+    padding: 0 9px;
+}
+
+QLineEdit:disabled {
+    background-color: @mantle@;
+    color: @overlay0@;
+    border: 1px solid @border@;
+}
+
+#AddressInput {
+    min-height: 40px;
+    max-height: 40px;
+    padding: 0 14px;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    background-color: @base@;
+    color: @text@;
+    font-size: 15px;
+    selection-background-color: @accent@;
+}
+
+#AddressInput:hover {
+    border: 1px solid @border-hover@;
+}
+
+#AddressInput:focus {
+    border: 2px solid @accent@;
+    padding: 0 13px;
+}
+
+#AddressInput[error="true"] {
+    border: 1px solid @danger@;
+    background-color: @danger-soft@;
+}
+
+#AddressInput[error="true"]:focus {
+    border: 2px solid @danger@;
+    padding: 0 13px;
+}
+
+#AddressInput:disabled {
+    background-color: @mantle@;
+    color: @overlay0@;
+    border: 1px solid @border@;
+}
+
+#NicknameInput {
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0 10px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @base@;
+    color: @text@;
+    font-size: 13px;
+    selection-background-color: @accent@;
+}
+
+#NicknameInput:hover {
+    border: 1px solid @border-hover@;
+}
+
+#NicknameInput:focus {
+    border: 2px solid @accent@;
+    padding: 0 9px;
+}
+
+#NicknameInput:disabled {
+    background-color: @mantle@;
+    color: @overlay0@;
+    border: 1px solid @border@;
+}
+
+/* ---------- 按钮 ---------- */
+
+QPushButton {
+    min-height: 34px;
+    max-height: 34px;
+    padding: 0 12px;
+    border: none;
+    border-radius: 10px;
+    background-color: @surface0@;
+    color: @text@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+QPushButton:hover {
+    background-color: @surface1@;
+}
+
+QPushButton:pressed {
+    background-color: @surface2@;
+    padding-top: 1px;
+}
+
+QPushButton:checked {
+    background-color: @accent@;
+    color: @base@;
+}
+
+QPushButton:focus {
+    border: 2px solid @accent@;
+}
+
+QPushButton:disabled {
+    background-color: @mantle@;
+    color: @overlay0@;
+}
+
+#ConnectButton {
+    min-height: 46px;
+    max-height: 46px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 12px;
+    background-color: @accent@;
+    color: @base@;
+    font-size: 16px;
+    font-weight: 600;
+}
+
+#ConnectButton:hover {
+    background-color: @accent-hover@;
+}
+
+#ConnectButton:pressed {
+    background-color: @accent-active@;
+    padding: 1px 16px 0 16px;
+}
+
+#ConnectButton:focus {
+    border: 2px solid @accent@;
+}
+
+#ConnectButton:disabled {
+    background-color: @surface0@;
+    color: @overlay0@;
+}
+
+/* 服务器名按钮：默认表面色，isDefault="true" 时 accent 底色 + base 文字 */
+
+#ServerNameButton {
+    min-height: 34px;
+    max-height: 34px;
+    padding: 0 12px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @surface0@;
+    color: @text@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#ServerNameButton[isDefault="false"] {
+    border: 1px solid @border@;
+    background-color: @surface0@;
+    color: @text@;
+}
+
+#ServerNameButton[isDefault="false"]:hover {
+    border: 1px solid @border-hover@;
+    background-color: @surface1@;
+}
+
+#ServerNameButton[isDefault="false"]:pressed {
+    border: 1px solid @border-hover@;
+    background-color: @surface2@;
+    padding-top: 1px;
+}
+
+#ServerNameButton[isDefault="false"]:focus {
+    border: 2px solid @accent@;
+}
+
+#ServerNameButton[isDefault="true"] {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+    color: @base@;
+}
+
+#ServerNameButton[isDefault="true"]:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-hover@;
+}
+
+#ServerNameButton[isDefault="true"]:pressed {
+    border: 1px solid @accent-active@;
+    background-color: @accent-active@;
+    padding-top: 1px;
+}
+
+#ServerNameButton[isDefault="true"]:focus {
+    border: 2px solid @accent@;
+}
+
+#ServerNameButton:disabled {
+    border: 1px solid @border@;
+    background-color: @mantle@;
+    color: @overlay0@;
+}
+
+#ServerNameButton[isDefault="true"]:disabled {
+    border: 1px solid @border@;
+    background-color: @accent-soft@;
+    color: @overlay0@;
+}
+
+#ServerNameButton[isDefault="false"]:disabled {
+    border: 1px solid @border@;
+    background-color: @mantle@;
+    color: @overlay0@;
+}
+
+/* 头像圆片：底色由 C++ 动态设置，QSS 只负责圆形、文字色与悬停叠加效果 */
+
+#AvatarChip {
+    border: none;
+    border-radius: 18px;
+    padding: 0;
+    color: @base@;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+#AvatarChip:hover {
+    background-color: @accent-soft@;
+}
+
+#AvatarChip:pressed {
+    background-color: @overlay0@;
+}
+
+#AvatarChip:focus {
+    border: 2px solid @accent@;
+}
+
+#AvatarChip:disabled {
+    color: @overlay0@;
+}
+
+/* 小图标按钮 */
+
+#PokeButton {
+    min-width: 28px;
+    max-width: 28px;
+    min-height: 28px;
+    max-height: 28px;
+    padding: 0;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    color: @subtext0@;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+#PokeButton:hover {
+    background-color: @crust@;
+    color: @text@;
+}
+
+#PokeButton:pressed {
+    background-color: @surface0@;
+    color: @text@;
+}
+
+#PokeButton:focus {
+    border: 2px solid @accent@;
+}
+
+#PokeButton:disabled {
+    background-color: transparent;
+    color: @overlay0@;
+}
+
+/* 可勾选按钮：静音 / PTT */
+
+#MuteToggle {
+    min-height: 34px;
+    max-height: 34px;
+    padding: 0 12px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @surface0@;
+    color: @text@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#MuteToggle:hover {
+    border: 1px solid @border-hover@;
+    background-color: @surface1@;
+}
+
+#MuteToggle:pressed {
+    border: 1px solid @border-hover@;
+    background-color: @surface2@;
+    padding-top: 1px;
+}
+
+#MuteToggle:checked {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+    color: @base@;
+}
+
+#MuteToggle:checked:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-hover@;
+}
+
+#MuteToggle:checked:pressed {
+    border: 1px solid @accent-active@;
+    background-color: @accent-active@;
+    padding-top: 1px;
+}
+
+#MuteToggle:focus {
+    border: 2px solid @accent@;
+}
+
+#MuteToggle:disabled {
+    border: 1px solid @border@;
+    background-color: @mantle@;
+    color: @overlay0@;
+}
+
+#MuteToggle:checked:disabled {
+    border: 1px solid @border@;
+    background-color: @accent-soft@;
+    color: @overlay0@;
+}
+
+#PttButton {
+    min-height: 40px;
+    max-height: 40px;
+    padding: 0 16px;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    background-color: @surface0@;
+    color: @text@;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#PttButton:hover {
+    border: 1px solid @border-hover@;
+    background-color: @surface1@;
+}
+
+#PttButton:pressed {
+    border: 1px solid @border-hover@;
+    background-color: @surface2@;
+    padding-top: 1px;
+}
+
+#PttButton:checked {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+    color: @base@;
+}
+
+#PttButton:checked:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-hover@;
+}
+
+#PttButton:checked:pressed {
+    border: 1px solid @accent-active@;
+    background-color: @accent-active@;
+    padding-top: 1px;
+}
+
+#PttButton:focus {
+    border: 2px solid @accent@;
+}
+
+#PttButton:disabled {
+    border: 1px solid @border@;
+    background-color: @mantle@;
+    color: @overlay0@;
+}
+
+#PttButton:checked:disabled {
+    border: 1px solid @border@;
+    background-color: @accent-soft@;
+    color: @overlay0@;
+}
+
+/* 频道胶囊：checked 表示当前所在频道 */
+
+#ChannelChip {
+    min-height: 34px;
+    max-height: 34px;
+    padding: 0 12px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @surface0@;
+    color: @subtext1@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#ChannelChip:hover {
+    border: 1px solid @border-hover@;
+    background-color: @surface1@;
+    color: @text@;
+}
+
+#ChannelChip:pressed {
+    border: 1px solid @border-hover@;
+    background-color: @surface2@;
+    padding-top: 1px;
+}
+
+#ChannelChip:checked {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+    color: @base@;
+}
+
+#ChannelChip:checked:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-hover@;
+    color: @base@;
+}
+
+#ChannelChip:checked:pressed {
+    border: 1px solid @accent-active@;
+    background-color: @accent-active@;
+    padding-top: 1px;
+}
+
+#ChannelChip:focus {
+    border: 2px solid @accent@;
+}
+
+#ChannelChip:disabled {
+    border: 1px solid @border@;
+    background-color: @mantle@;
+    color: @overlay0@;
+}
+
+#ChannelChip:checked:disabled {
+    border: 1px solid @border@;
+    background-color: @accent-soft@;
+    color: @overlay0@;
+}
+
+/* 右下角身份按钮（圆形 36px） */
+
+#IdentityButton {
+    min-width: 36px;
+    max-width: 36px;
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0;
+    border: none;
+    border-radius: 18px;
+    background-color: @accent@;
+    color: @base@;
+    font-size: 13px;
+    font-weight: 700;
+}
+
+#IdentityButton:hover {
+    background-color: @accent-hover@;
+}
+
+#IdentityButton:pressed {
+    background-color: @accent-active@;
+    padding-top: 1px;
+}
+
+#IdentityButton:focus {
+    border: 2px solid @accent@;
+}
+
+#IdentityButton:disabled {
+    background-color: @surface0@;
+    color: @overlay0@;
+}
+
+/* ---------- 侧边栏 ---------- */
+
+#Sidebar {
+    background-color: @mantle@;
+    border: none;
+    padding: 10px 8px;
+}
+
+#Sidebar[collapsed="false"] {
+    background-color: @mantle@;
+    border: none;
+    padding: 10px 8px;
+}
+
+#Sidebar[collapsed="true"] {
+    background-color: @mantle@;
+    border: none;
+    padding: 10px 4px;
+}
+
+/* ---------- 用户行 ---------- */
+
+#UserRow {
+    background-color: transparent;
+    border: none;
+    border-radius: 10px;
+    padding: 4px 6px;
+}
+
+#UserRow:hover {
+    background-color: @crust@;
+}
+
+#UserRow[selected="true"] {
+    background-color: @accent-soft@;
+}
+
+#UserNick {
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+    font-weight: 600;
+    padding: 0;
+}
+
+#UserNick:disabled {
+    color: @overlay0@;
+}
+
+/* ---------- 历史候选列表 ---------- */
+
+QListWidget {
+    background-color: @base@;
+    alternate-background-color: @mantle@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    padding: 4px;
+    color: @text@;
+    font-size: 13px;
+}
+
+#HistoryList {
+    background-color: @base@;
+    alternate-background-color: @mantle@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    padding: 4px;
+    color: @text@;
+    font-size: 13px;
+    selection-background-color: @accent-soft@;
+}
+
+#HistoryList:focus {
+    border: 2px solid @accent@;
+    padding: 3px;
+}
+
+#HistoryList::item {
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0 10px;
+    margin: 1px 0;
+    border: none;
+    border-radius: 10px;
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+}
+
+#HistoryList::item:hover {
+    background-color: @crust@;
+    color: @text@;
+}
+
+#HistoryList::item:selected {
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+#HistoryList::item:selected:hover {
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+#HistoryList::item:disabled {
+    background-color: transparent;
+    color: @overlay0@;
+}
+
+/* ---------- 音频面板 ---------- */
+
+#AudioPanel {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 14px;
+    padding: 12px;
+    color: @text@;
+}
+
+/* 电平表（自定义 QWidget 或 QProgressBar 均可复用） */
+
+#LevelMeter {
+    background-color: @surface1@;
+    border: none;
+    border-radius: 3px;
+    min-height: 6px;
+    max-height: 6px;
+    color: transparent;
+}
+
+#LevelMeter::chunk {
+    background-color: @success@;
+    border-radius: 3px;
+    margin: 0;
+}
+
+/* ---------- 滑块 ---------- */
+
+QSlider {
+    background-color: transparent;
+    min-height: 20px;
+}
+
+QSlider::groove:horizontal {
+    height: 4px;
+    background-color: @surface1@;
+    border: none;
+    border-radius: 2px;
+}
+
+QSlider::sub-page:horizontal {
+    background-color: @accent@;
+    border: none;
+    border-radius: 2px;
+}
+
+QSlider::add-page:horizontal {
+    background-color: @surface1@;
+    border: none;
+    border-radius: 2px;
+}
+
+QSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border: none;
+    border-radius: 7px;
+    background-color: @accent@;
+}
+
+QSlider::handle:horizontal:hover {
+    background-color: @accent-hover@;
+}
+
+QSlider::handle:horizontal:pressed {
+    background-color: @accent-active@;
+}
+
+QSlider::groove:horizontal:disabled {
+    background-color: @surface0@;
+}
+
+QSlider::sub-page:horizontal:disabled {
+    background-color: @surface0@;
+}
+
+QSlider::add-page:horizontal:disabled {
+    background-color: @surface0@;
+}
+
+QSlider::handle:horizontal:disabled {
+    background-color: @overlay0@;
+}
+
+#UserVolumeSlider {
+    background-color: transparent;
+    min-height: 20px;
+}
+
+#UserVolumeSlider::groove:horizontal {
+    height: 4px;
+    background-color: @surface1@;
+    border: none;
+    border-radius: 2px;
+}
+
+#UserVolumeSlider::sub-page:horizontal {
+    background-color: @accent@;
+    border: none;
+    border-radius: 2px;
+}
+
+#UserVolumeSlider::add-page:horizontal {
+    background-color: @surface1@;
+    border: none;
+    border-radius: 2px;
+}
+
+#UserVolumeSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border: none;
+    border-radius: 7px;
+    background-color: @accent@;
+}
+
+#UserVolumeSlider::handle:horizontal:hover {
+    background-color: @accent-hover@;
+}
+
+#UserVolumeSlider::handle:horizontal:pressed {
+    background-color: @accent-active@;
+}
+
+#UserVolumeSlider::handle:horizontal:disabled {
+    background-color: @overlay0@;
+}
+
+#GateSlider {
+    background-color: transparent;
+    min-height: 20px;
+}
+
+#GateSlider::groove:horizontal {
+    height: 4px;
+    background-color: @surface1@;
+    border: none;
+    border-radius: 2px;
+}
+
+#GateSlider::sub-page:horizontal {
+    background-color: @accent@;
+    border: none;
+    border-radius: 2px;
+}
+
+#GateSlider::add-page:horizontal {
+    background-color: @surface1@;
+    border: none;
+    border-radius: 2px;
+}
+
+#GateSlider::handle:horizontal {
+    width: 14px;
+    height: 14px;
+    margin: -5px 0;
+    border: none;
+    border-radius: 7px;
+    background-color: @accent@;
+}
+
+#GateSlider::handle:horizontal:hover {
+    background-color: @accent-hover@;
+}
+
+#GateSlider::handle:horizontal:pressed {
+    background-color: @accent-active@;
+}
+
+#GateSlider::handle:horizontal:disabled {
+    background-color: @overlay0@;
+}
+
+/* ---------- 下拉框 ---------- */
+
+QComboBox {
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0 10px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @base@;
+    color: @text@;
+    font-size: 13px;
+}
+
+QComboBox:hover {
+    border: 1px solid @border-hover@;
+}
+
+QComboBox:focus {
+    border: 2px solid @accent@;
+    padding: 0 9px;
+}
+
+QComboBox:disabled {
+    background-color: @mantle@;
+    color: @overlay0@;
+    border: 1px solid @border@;
+}
+
+QComboBox::drop-down {
+    width: 24px;
+    border: none;
+    background-color: transparent;
+}
+
+QComboBox QAbstractItemView {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    padding: 4px;
+    color: @text@;
+}
+
+QComboBox QAbstractItemView::item {
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background-color: transparent;
+    color: @text@;
+}
+
+QComboBox QAbstractItemView::item:hover {
+    background-color: @crust@;
+}
+
+QComboBox QAbstractItemView::item:selected {
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+#DeviceCombo {
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0 10px;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    background-color: @base@;
+    color: @text@;
+    font-size: 13px;
+}
+
+#DeviceCombo:hover {
+    border: 1px solid @border-hover@;
+}
+
+#DeviceCombo:focus {
+    border: 2px solid @accent@;
+    padding: 0 9px;
+}
+
+#DeviceCombo:disabled {
+    background-color: @mantle@;
+    color: @overlay0@;
+    border: 1px solid @border@;
+}
+
+#DeviceCombo::drop-down {
+    width: 24px;
+    border: none;
+    background-color: transparent;
+}
+
+#DeviceCombo QAbstractItemView {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    padding: 4px;
+    color: @text@;
+}
+
+#DeviceCombo QAbstractItemView::item {
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background-color: transparent;
+    color: @text@;
+}
+
+#DeviceCombo QAbstractItemView::item:hover {
+    background-color: @crust@;
+}
+
+#DeviceCombo QAbstractItemView::item:selected {
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+/* ---------- 复选框 ---------- */
+
+#DspCheck {
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+    spacing: 8px;
+    padding: 2px 4px;
+    border: 2px solid transparent;
+    border-radius: 6px;
+}
+
+#DspCheck:hover {
+    color: @text@;
+}
+
+#DspCheck:focus {
+    border: 2px solid @accent@;
+    border-radius: 6px;
+}
+
+#DspCheck:disabled {
+    color: @overlay0@;
+}
+
+#DspCheck::indicator {
+    width: 18px;
+    height: 18px;
+    border: 1px solid @surface1@;
+    border-radius: 5px;
+    background-color: @base@;
+}
+
+#DspCheck::indicator:hover {
+    border: 1px solid @accent@;
+    background-color: @accent-soft@;
+}
+
+#DspCheck::indicator:checked {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+}
+
+#DspCheck::indicator:checked:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-hover@;
+}
+
+#DspCheck::indicator:disabled {
+    border: 1px solid @border@;
+    background-color: @mantle@;
+}
+
+#DspCheck::indicator:checked:disabled {
+    border: 1px solid @border@;
+    background-color: @accent-soft@;
+}
+
+/* ---------- 身份弹层 ---------- */
+
+#IdentityPopover {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 14px;
+    padding: 14px;
+    color: @text@;
+}
+
+#IdentityPopover QLabel {
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+}
+
+/* ---------- 菜单（#TsMenu 与全局 QMenu） ---------- */
+
+QMenu {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    padding: 8px;
+    color: @text@;
+    font-size: 13px;
+}
+
+#TsMenu {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    padding: 8px;
+    color: @text@;
+    font-size: 13px;
+}
+
+QMenu::item {
+    min-height: 32px;
+    max-height: 32px;
+    padding: 0 10px;
+    margin: 1px 0;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+#TsMenu::item {
+    min-height: 32px;
+    max-height: 32px;
+    padding: 0 10px;
+    margin: 1px 0;
+    border: none;
+    border-radius: 8px;
+    background-color: transparent;
+    color: @text@;
+    font-size: 13px;
+    font-weight: 500;
+}
+
+QMenu::item:selected,
+QMenu::item:hover {
+    background-color: @crust@;
+    color: @text@;
+}
+
+#TsMenu::item:selected,
+#TsMenu::item:hover {
+    background-color: @crust@;
+    color: @text@;
+}
+
+QMenu::item:pressed,
+#TsMenu::item:pressed {
+    background-color: @surface0@;
+    color: @text@;
+}
+
+QMenu::item:disabled,
+#TsMenu::item:disabled {
+    background-color: transparent;
+    color: @overlay0@;
+}
+
+QMenu::separator,
+#TsMenu::separator {
+    height: 1px;
+    margin: 4px 8px;
+    background-color: @border@;
+}
+
+QMenu::icon,
+#TsMenu::icon {
+    padding-left: 8px;
+}
+
+QMenu::indicator,
+#TsMenu::indicator {
+    width: 16px;
+    height: 16px;
+    margin-left: 6px;
+    border: 1px solid @surface1@;
+    border-radius: 4px;
+    background-color: @base@;
+}
+
+QMenu::indicator:checked,
+#TsMenu::indicator:checked {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+}
+
+/* ---------- 工具提示 ---------- */
+
+QToolTip {
+    background-color: @tooltip-bg@;
+    color: @tooltip-text@;
+    border: none;
+    border-radius: 8px;
+    padding: 6px 10px;
+    font-size: 12.5px;
+    font-weight: 500;
+}
+
+/* ---------- 滚动条（细滚动条：6px，无按钮） ---------- */
+
+QScrollBar:vertical {
+    background-color: transparent;
+    width: 6px;
+    margin: 0;
+    border: none;
+}
+
+QScrollBar::handle:vertical {
+    background-color: @surface2@;
+    border: none;
+    border-radius: 3px;
+    min-height: 24px;
+    margin: 0;
+}
+
+QScrollBar::handle:vertical:hover {
+    background-color: @overlay1@;
+}
+
+QScrollBar::handle:vertical:pressed {
+    background-color: @overlay0@;
+}
+
+QScrollBar::handle:vertical:disabled {
+    background-color: @surface1@;
+}
+
+QScrollBar::add-line:vertical,
+QScrollBar::sub-line:vertical {
+    height: 0px;
+    width: 0px;
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar::up-arrow:vertical,
+QScrollBar::down-arrow:vertical {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar::add-page:vertical,
+QScrollBar::sub-page:vertical {
+    background-color: transparent;
+}
+
+QScrollBar:horizontal {
+    background-color: transparent;
+    height: 6px;
+    margin: 0;
+    border: none;
+}
+
+QScrollBar::handle:horizontal {
+    background-color: @surface2@;
+    border: none;
+    border-radius: 3px;
+    min-width: 24px;
+    margin: 0;
+}
+
+QScrollBar::handle:horizontal:hover {
+    background-color: @overlay1@;
+}
+
+QScrollBar::handle:horizontal:pressed {
+    background-color: @overlay0@;
+}
+
+QScrollBar::handle:horizontal:disabled {
+    background-color: @surface1@;
+}
+
+QScrollBar::add-line:horizontal,
+QScrollBar::sub-line:horizontal {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar::left-arrow:horizontal,
+QScrollBar::right-arrow:horizontal {
+    width: 0px;
+    height: 0px;
+    border: none;
+    background-color: transparent;
+}
+
+QScrollBar::add-page:horizontal,
+QScrollBar::sub-page:horizontal {
+    background-color: transparent;
+}
+
+/* ---- 补充：骨架代码后续新增的控件 ---- */
+
+#CentralArea {
+    background-color: @base@;
+}
+
+#CollapseButton {
+    border: 1px solid transparent;
+    border-radius: 10px;
+    background-color: transparent;
+    color: @subtext0@;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#CollapseButton:hover {
+    background-color: @crust@;
+    color: @text@;
+}
+
+#CollapseButton:pressed {
+    background-color: @surface0@;
+}
+
+#SidebarBottom {
+    border-top: 1px solid @border@;
+    background-color: transparent;
+}
+
+#ChildBreadcrumb {
+    color: @subtext0@;
+    font-size: 12px;
+    font-weight: 500;
+}
+
+#Toast {
+    background-color: @text@;
+    color: @base@;
+    border: none;
+    border-radius: 10px;
+    padding: 10px 16px;
+    font-size: 13px;
+    font-weight: 500;
+}
