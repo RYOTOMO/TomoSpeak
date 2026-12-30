@@ -950,7 +950,7 @@ void MainWindow::showSettingsMenu() {
     toolsSub->addAction(QStringLiteral("服务器查询"))->setEnabled(false);
     toolsSub->addAction(QStringLiteral("消息中心"))->setEnabled(false);
 
-    auto* toolsSub = menu.addMenu(QStringLiteral("工具"));
+    auto* helpSub = menu.addMenu(QStringLiteral("帮助"));
     auto* aboutAct = helpSub->addAction(QStringLiteral("关于 Tomospeak"));
     connect(aboutAct, &QAction::triggered, this, [this] {
         QMessageBox::about(this, QStringLiteral("关于 Tomospeak"),
