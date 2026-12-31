@@ -1,4 +1,7 @@
 build/
+build-windows/
 core/target/
+core/target-windows/
+dist/
 .cache/
 compile_commands.json
