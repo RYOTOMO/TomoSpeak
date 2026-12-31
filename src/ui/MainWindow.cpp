@@ -1022,12 +1022,13 @@ void MainWindow::rebuildUsers() {
         if (u.channelId == cur)
             curIds.insert(u.id);
     if (m_channelUsersSeeded && m_backend->isConnected()) {
+        /* TS3 音效包没有裸的 switched_* 文件，用 neutral_ 前缀版本 */
         for (quint64 id : curIds)
             if (!m_lastChannelUsers.contains(id))
-                playSound(QStringLiteral("switched_tocurrentchannel"));
+                playSound(QStringLiteral("neutral_switched_tocurrentchannel"));
         for (quint64 id : m_lastChannelUsers)
             if (!curIds.contains(id))
-                playSound(QStringLiteral("switched_awayfromcurrentchannel"));
+                playSound(QStringLiteral("neutral_switched_awayfromcurrentchannel"));
     }
     m_lastChannelUsers = curIds;
     m_channelUsersSeeded = true;
@@ -2096,6 +2097,10 @@ void MainWindow::buildSettingsDialog() {
         m_settings.setValue(QStringLiteral("sounds/enabled"), soundEn->isChecked());
         m_settings.setValue(QStringLiteral("sounds/dir"), dir);
         m_backend->setNotificationDir(soundEn->isChecked() ? dir : QString());
+        /* 目录有效性检查：音效包里必有 connected.wav，找不到就提示 */
+        if (soundEn->isChecked() && !dir.isEmpty() &&
+            !QFile::exists(dir + QStringLiteral("/connected.wav")))
+            toast(QStringLiteral("未找到 %1/connected.wav，请检查音效包目录是否正确").arg(dir));
     };
     connect(soundEn, &QCheckBox::toggled, this, applySoundDir);
     connect(soundDirEdit, &QLineEdit::editingFinished, this, applySoundDir);
