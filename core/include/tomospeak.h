@@ -190,6 +190,31 @@ int ts_identity_create(TsCore* core, const char* name);
  * deleted. */
 int ts_identity_delete(TsCore* core, const char* name);
 
+/* DSP (M4) ---------------------------------------------------------------*/
+/* Capture-side processing and playback ducking. All setters are NULL-safe
+ * and work regardless of connection state (the audio engine exists from
+ * core creation). Defaults: noise reduction / transient suppression on,
+ * echo cancellation off (experimental), ducking off. */
+void ts_set_noise_reduction(TsCore* core, bool enabled);
+void ts_set_transient_suppression(TsCore* core, bool enabled);
+/* Experimental single-channel echo canceller; enable only when using
+ * speakers (with headphones the mic cannot pick up playback). */
+void ts_set_echo_cancellation(TsCore* core, bool enabled);
+/* Attenuate incoming playback by this many dB while we transmit
+ * (0 = off, clamped to 0..40). */
+void ts_set_playback_duck_db(TsCore* core, float db);
+
+/* Notification sounds (M4) -----------------------------------------------*/
+/* Play short notification sounds (TeamSpeak soundpack .wav files).
+ * dir: soundpack folder containing "<event>.wav" files (e.g. the TeamSpeak
+ * client's sound/default). NULL/empty disables sounds. The core decodes
+ * 16-bit PCM wavs (mono/stereo, any common rate) and mixes them into the
+ * playback stream; a missing file or dir is silently ignored. */
+int ts_set_notification_dir(TsCore* core, const char* dir);
+/* Play "<dir>/<event>.wav" once (event without extension). Errors are
+ * silent by design: notifications must never disturb the client. */
+void ts_play_notification(TsCore* core, const char* event);
+
 /* Queries ---------------------------------------------------------------*/
 /* Own client id (0 while unknown / not connected). */
 uint64_t    ts_self_id(TsCore* core);

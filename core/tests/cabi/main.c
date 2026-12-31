@@ -157,6 +157,51 @@ int main(void)
     ts_set_ptt_pressed(core, true);
     ts_set_ptt_enabled(core, false);
 
+    /* M4 DSP setters: NULL-safe and work offline regardless of connection. */
+    ts_set_noise_reduction(core, true);
+    ts_set_noise_reduction(core, false);
+    ts_set_transient_suppression(core, true);
+    ts_set_transient_suppression(core, false);
+    ts_set_echo_cancellation(core, false);
+    ts_set_echo_cancellation(core, true);
+    ts_set_playback_duck_db(core, 12.0f);
+    ts_set_playback_duck_db(core, 999.0f);   /* clamped */
+    ts_set_playback_duck_db(core, 0.0f);
+
+    /* M4 notifications: write a tiny handcrafted 16-bit PCM mono 8 kHz WAV
+     * ("ping.wav") into the temp folder, point the engine at it and trigger
+     * valid, missing and rejected events. None of these may crash or block. */
+    {
+        unsigned char wav[] = {
+            'R','I','F','F', 52,0,0,0, 'W','A','V','E',
+            'f','m','t',' ', 16,0,0,0,
+            1,0,             /* PCM */
+            1,0,             /* mono */
+            0x40,0x1F,0,0,   /* 8000 Hz */
+            0x80,0x3E,0,0,   /* byte rate 16000 */
+            2,0,             /* block align */
+            16,0,            /* bits per sample */
+            'd','a','t','a', 16,0,0,0,
+            0,0, 0,0x10, 0,0, 0xF0,0xFF, 0,0, 0,0x20, 0,0, 0,0x10
+        };
+        char wav_path[512];
+        snprintf(wav_path, sizeof(wav_path), "%s/ping.wav", tmp_dir);
+        FILE* f = fopen(wav_path, "wb");
+        assert(f != NULL);
+        assert(fwrite(wav, 1, sizeof(wav), f) == sizeof(wav));
+        fclose(f);
+
+        assert(ts_set_notification_dir(core, tmp_dir) == 0);
+        ts_play_notification(core, "ping");
+        ts_play_notification(core, "no_such_sound_xyz"); /* missing: silent */
+        ts_play_notification(core, "../ping");           /* rejected stem */
+        ts_play_notification(core, NULL);
+        assert(ts_set_notification_dir(core, "") == 0);   /* empty disables */
+        ts_play_notification(core, "ping");
+        assert(ts_set_notification_dir(core, NULL) == 0); /* NULL disables */
+        ts_play_notification(core, "ping");
+    }
+
     /* NULL handling must not crash. */
     ts_disconnect(NULL);
     ts_core_destroy(NULL);
@@ -166,6 +211,14 @@ int main(void)
     ts_set_gate_threshold_db(NULL, -30.0f);
     ts_set_ptt_enabled(NULL, true);
     ts_set_ptt_pressed(NULL, true);
+    ts_set_noise_reduction(NULL, true);
+    ts_set_transient_suppression(NULL, true);
+    ts_set_echo_cancellation(NULL, true);
+    ts_set_playback_duck_db(NULL, 10.0f);
+    assert(ts_set_notification_dir(NULL, tmp_dir) != 0);
+    assert(ts_set_notification_dir(NULL, NULL) != 0);
+    ts_play_notification(NULL, "ping");
+    ts_play_notification(NULL, NULL);
     assert(ts_audio_input_devices(NULL) == NULL);
     assert(ts_audio_output_devices(NULL) == NULL);
     assert(ts_set_audio_input_device(NULL, NULL) != 0);

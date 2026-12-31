@@ -278,6 +278,40 @@ void FfiBackend::setPttPressed(bool pressed) {
         ts_set_ptt_pressed(m_core, pressed);
 }
 
+void FfiBackend::setNoiseReduction(bool enabled) {
+    if (m_core)
+        ts_set_noise_reduction(m_core, enabled);
+}
+
+void FfiBackend::setTransientSuppression(bool enabled) {
+    if (m_core)
+        ts_set_transient_suppression(m_core, enabled);
+}
+
+void FfiBackend::setEchoCancellation(bool enabled) {
+    if (m_core)
+        ts_set_echo_cancellation(m_core, enabled);
+}
+
+void FfiBackend::setDuckDb(float db) {
+    if (m_core)
+        ts_set_playback_duck_db(m_core, db);
+}
+
+void FfiBackend::setNotificationDir(const QString& dir) {
+    if (!m_core)
+        return;
+    const QByteArray d = dir.toUtf8();
+    ts_set_notification_dir(m_core, dir.isEmpty() ? nullptr : d.constData());
+}
+
+void FfiBackend::playNotification(const QString& event) {
+    if (!m_core || event.isEmpty())
+        return;
+    const QByteArray e = event.toUtf8();
+    ts_play_notification(m_core, e.constData());
+}
+
 void FfiBackend::enterChannel(quint64 channelId, const QString& password) {
     if (!m_core)
         return;
@@ -304,6 +338,13 @@ void FfiBackend::setClientDescription(quint64 clientId, const QString& text) {
 void FfiBackend::poke(quint64 clientId) {
     if (m_core)
         ts_poke(m_core, clientId);
+}
+
+void FfiBackend::sendPrivateMessage(quint64 clientId, const QString& text) {
+    if (m_core) {
+        const QByteArray t = text.toUtf8();
+        ts_send_private_message(m_core, clientId, t.constData());
+    }
 }
 
 void FfiBackend::setUserVolume(quint64 clientId, float db) {

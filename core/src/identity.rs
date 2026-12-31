@@ -54,8 +54,11 @@ impl IdentityStore {
         match fs::read_to_string(&path) {
             Ok(content) => match serde_json::from_str::<StoreFile>(&content) {
                 Ok(file) if !file.identities.is_empty() => {
-                    let mut store =
-                        Self { dir, active: file.active, identities: file.identities };
+                    let mut store = Self {
+                        dir,
+                        active: file.active,
+                        identities: file.identities,
+                    };
                     if !store.identities.contains_key(&store.active) {
                         store.active = store.identities.keys().next().cloned().unwrap_or_default();
                         store.save_best_effort();
@@ -94,7 +97,11 @@ impl IdentityStore {
     fn fresh(dir: PathBuf) -> Self {
         let mut identities = BTreeMap::new();
         identities.insert("default".to_owned(), Identity::create());
-        let store = Self { dir, active: "default".to_owned(), identities };
+        let store = Self {
+            dir,
+            active: "default".to_owned(),
+            identities,
+        };
         store.save_best_effort();
         store
     }
@@ -112,7 +119,10 @@ impl IdentityStore {
             .mode(0o700)
             .create(&self.dir)
             .map_err(|e| format!("failed to create identity dir {}: {e}", self.dir.display()))?;
-        let file = StoreFile { active: self.active.clone(), identities: self.identities.clone() };
+        let file = StoreFile {
+            active: self.active.clone(),
+            identities: self.identities.clone(),
+        };
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| format!("failed to serialize identities: {e}"))?;
         let tmp = self.dir.join(TMP_NAME);
@@ -132,17 +142,32 @@ impl IdentityStore {
             .map_err(|e| format!("failed to write {}: {e}", tmp.display()))?;
         drop(f);
         let dest = self.dir.join(FILE_NAME);
-        fs::rename(&tmp, &dest)
-            .map_err(|e| format!("failed to rename {} to {}: {e}", tmp.display(), dest.display()))?;
+        fs::rename(&tmp, &dest).map_err(|e| {
+            format!(
+                "failed to rename {} to {}: {e}",
+                tmp.display(),
+                dest.display()
+            )
+        })?;
         Ok(())
     }
 
-    pub(crate) fn names(&self) -> String { self.identities.keys().cloned().collect::<Vec<_>>().join("\n") }
+    pub(crate) fn names(&self) -> String {
+        self.identities
+            .keys()
+            .cloned()
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
 
-    pub(crate) fn active_name(&self) -> &str { &self.active }
+    pub(crate) fn active_name(&self) -> &str {
+        &self.active
+    }
 
     pub(crate) fn uid(&self, name: &str) -> Option<String> {
-        self.identities.get(name).map(|id| id.key().to_pub().get_uid())
+        self.identities
+            .get(name)
+            .map(|id| id.key().to_pub().get_uid())
     }
 
     pub(crate) fn active_identity(&self) -> Option<Identity> {
@@ -215,7 +240,9 @@ mod tests {
         dir
     }
 
-    fn cleanup(dir: &Path) { let _ = fs::remove_dir_all(dir); }
+    fn cleanup(dir: &Path) {
+        let _ = fs::remove_dir_all(dir);
+    }
 
     #[test]
     fn fresh_store_has_default_and_secure_permissions() {
@@ -254,7 +281,10 @@ mod tests {
         let reloaded = IdentityStore::load(dir.clone());
         assert_eq!(reloaded.names(), "alice\ndefault");
         assert_eq!(reloaded.active_name(), "default");
-        assert_eq!(reloaded.uid("default").as_deref(), Some(default_uid.as_str()));
+        assert_eq!(
+            reloaded.uid("default").as_deref(),
+            Some(default_uid.as_str())
+        );
         assert_eq!(reloaded.uid("alice").as_deref(), Some(alice_uid.as_str()));
         assert_eq!(reloaded.uid("nobody"), None);
 

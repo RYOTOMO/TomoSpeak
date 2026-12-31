@@ -2,8 +2,10 @@
 #include "bridge/TsBackend.h"
 #include "bridge/MockBackend.h"
 #include "ui/widgets/GateSlider.h"
+#include <QHash>
 #include <QMainWindow>
 #include <QLineEdit>
+#include <QPointer>
 #include <QPushButton>
 #include <QComboBox>
 #include <QCheckBox>
@@ -17,6 +19,8 @@
 #include <QSettings>
 #include <QSet>
 #include <QVBoxLayout>
+
+class ChatDialog;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -72,6 +76,8 @@ private:
     void showPermissionsDialog(const TsUserInfo& u);
     void showIdentityPopover();
     void refreshIdentities();
+    void openChat(quint64 userId);
+    void playSound(const QString& event);
     void toast(const QString& text);
 
     TsBackend* m_backend = nullptr;
@@ -130,6 +136,13 @@ private:
     QComboBox* m_identityCombo = nullptr;
     QLabel* m_uidLabel = nullptr;
     QSet<quint64> m_mutedUsers;
+
+    /* 私聊（M4） */
+    QHash<quint64, QPointer<ChatDialog>> m_chats;
+
+    /* 通知音效（M4）：当前频道用户进出差分 */
+    QSet<quint64> m_lastChannelUsers;
+    bool m_channelUsersSeeded = false;
 
     /* 设置 */
     QDialog* m_settingsDialog = nullptr;

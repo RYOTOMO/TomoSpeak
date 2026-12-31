@@ -32,8 +32,10 @@ use tsclientlib::{ChannelGroupId, ChannelId, ClientDbId, ClientId, ServerGroupId
 
 mod audio;
 mod commands;
+mod dsp;
 mod events;
 mod identity;
+mod notify;
 
 use audio::AudioEngine;
 use commands::Command;
@@ -184,7 +186,9 @@ impl Inner {
     }
 
     /// The audio engine, if it was created.
-    pub(crate) fn audio(&self) -> Option<&Arc<AudioEngine>> { self.audio.get() }
+    pub(crate) fn audio(&self) -> Option<&Arc<AudioEngine>> {
+        self.audio.get()
+    }
 
     pub(crate) fn set_last_error(&self, msg: impl AsRef<str>) {
         let msg = msg.as_ref();
@@ -221,7 +225,10 @@ unsafe impl Sync for TsCore {}
 /// `cb` must not be called re-entrantly (as documented in the header).
 #[no_mangle]
 pub unsafe extern "C" fn ts_core_create(cb: TsEventCallback, userdata: *mut c_void) -> *mut TsCore {
-    let runtime = match tokio::runtime::Builder::new_multi_thread().enable_all().build() {
+    let runtime = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
         Ok(rt) => rt,
         Err(e) => {
             tracing::error!("Failed to create tokio runtime: {e}");
@@ -304,8 +311,14 @@ fn str_or_opt(ptr: *const c_char) -> Option<String> {
     if ptr.is_null() {
         return None;
     }
-    let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
-    if s.is_empty() { None } else { Some(s) }
+    let s = unsafe { std::ffi::CStr::from_ptr(ptr) }
+        .to_string_lossy()
+        .into_owned();
+    if s.is_empty() {
+        None
+    } else {
+        Some(s)
+    }
 }
 
 /// `None` only for NULL; empty strings stay `Some("")`.
@@ -333,7 +346,9 @@ pub unsafe extern "C" fn ts_connect(
     nickname: *const c_char,
     password: *const c_char,
 ) -> c_int {
-    let Some(core) = core.as_ref() else { return err_no_core() };
+    let Some(core) = core.as_ref() else {
+        return err_no_core();
+    };
     let address = str_or_empty(address);
     if address.is_empty() {
         core.inner.set_last_error("address must not be empty");
@@ -359,7 +374,9 @@ pub unsafe extern "C" fn ts_connect(
     core.inner.own_client.store(0, Ordering::Release);
     core.inner.init_error_grace.store(false, Ordering::Release);
     let inner = core.inner.clone();
-    core.runtime.spawn(events::connection_task(inner, rx, address, nickname, password));
+    core.runtime.spawn(events::connection_task(
+        inner, rx, address, nickname, password,
+    ));
     0
 }
 
@@ -379,7 +396,8 @@ pub unsafe extern "C" fn ts_disconnect(core: *mut TsCore) {
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_is_connected(core: *mut TsCore) -> bool {
-    core.as_ref().is_some_and(|c| c.inner.connected.load(Ordering::Acquire))
+    core.as_ref()
+        .is_some_and(|c| c.inner.connected.load(Ordering::Acquire))
 }
 
 // ---------------------------------------------------------------------------
@@ -492,7 +510,10 @@ pub unsafe extern "C" fn ts_create_channel(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::CreateChannel { name: str_or_empty(name), parent: ChannelId(parent_id) },
+            Command::CreateChannel {
+                name: str_or_empty(name),
+                parent: ChannelId(parent_id),
+            },
         ),
         None => err_no_core(),
     }
@@ -553,7 +574,10 @@ pub unsafe extern "C" fn ts_send_private_message(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::PrivateMessage { id: ClientId(client_id as u16), text: str_or_empty(text) },
+            Command::PrivateMessage {
+                id: ClientId(client_id as u16),
+                text: str_or_empty(text),
+            },
         ),
         None => err_no_core(),
     }
@@ -568,7 +592,10 @@ pub unsafe extern "C" fn ts_poke(core: *mut TsCore, client_id: u64) -> c_int {
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::Poke { id: ClientId(client_id as u16), message: "poke".to_owned() },
+            Command::Poke {
+                id: ClientId(client_id as u16),
+                message: "poke".to_owned(),
+            },
         ),
         None => err_no_core(),
     }
@@ -621,7 +648,10 @@ pub unsafe extern "C" fn ts_kick_user(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::KickUser { id: ClientId(client_id as u16), reason: str_or_empty(reason) },
+            Command::KickUser {
+                id: ClientId(client_id as u16),
+                reason: str_or_empty(reason),
+            },
         ),
         None => err_no_core(),
     }
@@ -638,7 +668,10 @@ pub unsafe extern "C" fn ts_ban_user(
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::BanUser { id: ClientId(client_id as u16), reason: str_or_empty(reason) },
+            Command::BanUser {
+                id: ClientId(client_id as u16),
+                reason: str_or_empty(reason),
+            },
         ),
         None => err_no_core(),
     }
@@ -656,7 +689,11 @@ fn device_list_ptr(core: &TsCore, input: bool) -> *const c_char {
     };
     let cleaned: String = list.chars().filter(|&c| c != '\0').collect();
     let cstr = CString::new(cleaned).unwrap_or_default();
-    let cache = if input { &core.inner.input_devices } else { &core.inner.output_devices };
+    let cache = if input {
+        &core.inner.input_devices
+    } else {
+        &core.inner.output_devices
+    };
     let mut guard = cache.lock().unwrap();
     *guard = cstr;
     guard.as_ptr()
@@ -777,6 +814,102 @@ pub unsafe extern "C" fn ts_set_ptt_pressed(core: *mut TsCore, pressed: bool) {
 }
 
 // ---------------------------------------------------------------------------
+// FFI: DSP (M4)
+// ---------------------------------------------------------------------------
+
+/// Enable/disable capture noise reduction (default on). NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_noise_reduction(core: *mut TsCore, enabled: bool) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_noise_reduction(enabled);
+        }
+    }
+}
+
+/// Enable/disable capture transient (keyboard click) suppression (default
+/// on). NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_transient_suppression(core: *mut TsCore, enabled: bool) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_transient_suppression(enabled);
+        }
+    }
+}
+
+/// Enable/disable the experimental single-channel echo canceller (default
+/// off). NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_echo_cancellation(core: *mut TsCore, enabled: bool) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_echo_cancellation(enabled);
+        }
+    }
+}
+
+/// Attenuate playback by this many dB while transmitting (0 = off, clamped to
+/// 0..40). NULL-safe.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_playback_duck_db(core: *mut TsCore, db: f32) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_playback_duck_db(db);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FFI: notification sounds (M4)
+// ---------------------------------------------------------------------------
+
+/// Set the notification sound folder (`NULL`/empty disables sounds). The
+/// directory is only checked lazily when a sound is triggered.
+///
+/// # Safety
+/// `core` must be a valid core handle; `dir` may be NULL or NUL-terminated
+/// UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_notification_dir(core: *mut TsCore, dir: *const c_char) -> c_int {
+    let Some(core) = core.as_ref() else {
+        return err_no_core();
+    };
+    let dir = str_or_opt(dir);
+    if let Some(engine) = core.inner.audio() {
+        engine.set_notification_dir(dir.as_deref());
+    }
+    0
+}
+
+/// Play `"<dir>/<event>.wav"` once. Errors are silent by design; `event` is a
+/// sanitized filename stem (path separators/extensions are rejected).
+///
+/// # Safety
+/// `core` must be a valid core handle; `event` may be NULL or NUL-terminated
+/// UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_play_notification(core: *mut TsCore, event: *const c_char) {
+    let Some(core) = core.as_ref() else { return };
+    let event = str_or_empty(event);
+    if let Some(engine) = core.inner.audio() {
+        engine.play_notification(&event);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Group formatting helpers (also unit-tested)
 // ---------------------------------------------------------------------------
 
@@ -835,7 +968,9 @@ fn cache_cstring(slot: &Mutex<CString>, value: &str) -> *const c_char {
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_server_groups(core: *mut TsCore) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let text = {
         let groups = core.inner.server_groups.lock().unwrap();
         format_group_lines(&groups)
@@ -849,7 +984,9 @@ pub unsafe extern "C" fn ts_server_groups(core: *mut TsCore) -> *const c_char {
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_channel_groups(core: *mut TsCore) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let text = {
         let groups = core.inner.channel_groups.lock().unwrap();
         format_group_lines(&groups)
@@ -862,11 +999,10 @@ pub unsafe extern "C" fn ts_channel_groups(core: *mut TsCore) -> *const c_char {
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
-pub unsafe extern "C" fn ts_user_server_groups(
-    core: *mut TsCore,
-    client_id: u64,
-) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+pub unsafe extern "C" fn ts_user_server_groups(core: *mut TsCore, client_id: u64) -> *const c_char {
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let ids = core
         .inner
         .user_meta
@@ -889,11 +1025,10 @@ pub unsafe extern "C" fn ts_user_server_groups(
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
-pub unsafe extern "C" fn ts_user_channel_group(
-    core: *mut TsCore,
-    client_id: u64,
-) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+pub unsafe extern "C" fn ts_user_channel_group(core: *mut TsCore, client_id: u64) -> *const c_char {
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let channel_group = core
         .inner
         .user_meta
@@ -958,14 +1093,13 @@ pub unsafe extern "C" fn ts_set_user_channel_group(
 /// # Safety
 /// `core` must be a valid core handle.
 #[no_mangle]
-pub unsafe extern "C" fn ts_request_user_permissions(
-    core: *mut TsCore,
-    client_id: u64,
-) -> c_int {
+pub unsafe extern "C" fn ts_request_user_permissions(core: *mut TsCore, client_id: u64) -> c_int {
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::RequestPermissions { id: ClientId(client_id as u16) },
+            Command::RequestPermissions {
+                id: ClientId(client_id as u16),
+            },
         ),
         None => err_no_core(),
     }
@@ -981,7 +1115,9 @@ pub unsafe extern "C" fn ts_request_user_permissions(
 /// `core` must be a valid core handle; `dir` may be NULL or NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn ts_identity_set_dir(core: *mut TsCore, dir: *const c_char) -> c_int {
-    let Some(core) = core.as_ref() else { return err_no_core() };
+    let Some(core) = core.as_ref() else {
+        return err_no_core();
+    };
     let path = match str_or_opt(dir) {
         Some(dir) => std::path::PathBuf::from(dir),
         None => IdentityStore::default_dir(),
@@ -997,7 +1133,9 @@ pub unsafe extern "C" fn ts_identity_set_dir(core: *mut TsCore, dir: *const c_ch
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_identities(core: *mut TsCore) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let text = { core.inner.identity.lock().unwrap().names() };
     cache_cstring(&core.inner.identity_names_c, &text)
 }
@@ -1008,7 +1146,9 @@ pub unsafe extern "C" fn ts_identities(core: *mut TsCore) -> *const c_char {
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_identity_active(core: *mut TsCore) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let text = { core.inner.identity.lock().unwrap().active_name().to_owned() };
     cache_cstring(&core.inner.identity_active_c, &text)
 }
@@ -1019,9 +1159,18 @@ pub unsafe extern "C" fn ts_identity_active(core: *mut TsCore) -> *const c_char 
 /// `core` must be a valid core handle; `name` may be NULL or NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn ts_identity_uid(core: *mut TsCore, name: *const c_char) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     let name = str_or_empty(name);
-    let text = { core.inner.identity.lock().unwrap().uid(&name).unwrap_or_default() };
+    let text = {
+        core.inner
+            .identity
+            .lock()
+            .unwrap()
+            .uid(&name)
+            .unwrap_or_default()
+    };
     cache_cstring(&core.inner.identity_uid_c, &text)
 }
 
@@ -1029,7 +1178,9 @@ fn identity_update(
     core: *mut TsCore,
     f: impl FnOnce(&mut IdentityStore) -> Result<(), String>,
 ) -> c_int {
-    let Some(core) = (unsafe { core.as_ref() }) else { return err_no_core() };
+    let Some(core) = (unsafe { core.as_ref() }) else {
+        return err_no_core();
+    };
     let res = {
         let mut store = core.inner.identity.lock().unwrap();
         f(&mut store)
@@ -1094,7 +1245,9 @@ pub unsafe extern "C" fn ts_self_id(core: *mut TsCore) -> u64 {
 /// `core` must be a valid core handle.
 #[no_mangle]
 pub unsafe extern "C" fn ts_last_error(core: *mut TsCore) -> *const c_char {
-    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let Some(core) = core.as_ref() else {
+        return std::ptr::null();
+    };
     match core.inner.last_error.lock().unwrap().as_ref() {
         Some(s) => s.as_ptr(),
         None => std::ptr::null(),
@@ -1132,7 +1285,10 @@ mod tests {
             format_user_server_groups(&[8, 1], &groups),
             "1\tGuest\n8\tAdmin"
         );
-        assert_eq!(format_user_server_groups(&[9, 1], &groups), "1\tGuest\n9\t(9)");
+        assert_eq!(
+            format_user_server_groups(&[9, 1], &groups),
+            "1\tGuest\n9\t(9)"
+        );
         assert_eq!(format_user_server_groups(&[], &groups), "");
     }
 

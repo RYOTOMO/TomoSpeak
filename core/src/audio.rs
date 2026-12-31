@@ -12,6 +12,7 @@
 //! devices and callback buffer sizes.
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, Sender};
 use std::sync::{Arc, Mutex, Weak};
@@ -27,7 +28,11 @@ use tsclientlib::ClientId;
 use tsproto_packets::packets::{AudioData, CodecType, OutAudio};
 
 use crate::commands::Command;
+use crate::dsp::{
+    duck_target_gain, Duck, EchoCanceller, NoiseReducer, TransientSuppressor, DUCK_DB_MAX,
+};
 use crate::events::PreparedEvent;
+use crate::notify::{notify_loop, sanitize_event, NotificationQueue, NotifyMsg};
 use crate::Inner;
 
 /// Opus/protocol sample rate.
@@ -51,17 +56,28 @@ pub(crate) const USER_VOLUME_DB_MIN: f32 = -60.0;
 pub(crate) const USER_VOLUME_DB_MAX: f32 = 30.0;
 /// `TsEvent_MicLevel` 0 corresponds to this dBFS value.
 const LEVEL_DB_FLOOR: f32 = -50.0;
+/// Remote talking detection threshold (dBFS) and hangover (~600 ms).
+const VAD_THRESHOLD_DB: f32 = -45.0;
+const VAD_HANGOVER_FRAMES: u32 = 30; // 30 × 20 ms mixer pulls
+/// Playback ducking range (dB), per the header.
+pub(crate) const DUCK_DB_MIN: f32 = 0.0;
 
 // ---------------------------------------------------------------------------
 // Pure helpers — unit tested without any audio hardware.
 // ---------------------------------------------------------------------------
 
 /// Map a dBFS value to the `TsEvent_MicLevel` 0..1 range (-50..0 dBFS).
-pub(crate) fn db_to_level(db: f32) -> f32 { ((db - LEVEL_DB_FLOOR) / -LEVEL_DB_FLOOR).clamp(0.0, 1.0) }
+pub(crate) fn db_to_level(db: f32) -> f32 {
+    ((db - LEVEL_DB_FLOOR) / -LEVEL_DB_FLOOR).clamp(0.0, 1.0)
+}
 
 /// RMS amplitude (0..1) → dBFS. Silence is clamped to -120 dBFS.
 pub(crate) fn rms_to_dbfs(rms: f32) -> f32 {
-    if rms <= f32::EPSILON { -120.0 } else { 20.0 * rms.log10() }
+    if rms <= f32::EPSILON {
+        -120.0
+    } else {
+        20.0 * rms.log10()
+    }
 }
 
 /// Playback gain (linear) for a per-user volume setting, `pow(10, db/20)`.
@@ -78,7 +94,11 @@ pub(crate) fn user_volume_gain(db: f32, muted: bool) -> f32 {
 /// at least the threshold, the input is not muted and (if PTT is enabled)
 /// PTT is pressed.
 pub(crate) fn should_transmit(
-    level_db: f32, threshold_db: f32, input_muted: bool, ptt_enabled: bool, ptt_pressed: bool,
+    level_db: f32,
+    threshold_db: f32,
+    input_muted: bool,
+    ptt_enabled: bool,
+    ptt_pressed: bool,
 ) -> bool {
     !input_muted && (!ptt_enabled || ptt_pressed) && level_db >= threshold_db
 }
@@ -88,34 +108,54 @@ pub(crate) trait ToF32: Copy {
     fn to_f32(self) -> f32;
 }
 impl ToF32 for f32 {
-    fn to_f32(self) -> f32 { self }
+    fn to_f32(self) -> f32 {
+        self
+    }
 }
 impl ToF32 for f64 {
-    fn to_f32(self) -> f32 { self as f32 }
+    fn to_f32(self) -> f32 {
+        self as f32
+    }
 }
 impl ToF32 for i8 {
-    fn to_f32(self) -> f32 { f32::from(self) / 128.0 }
+    fn to_f32(self) -> f32 {
+        f32::from(self) / 128.0
+    }
 }
 impl ToF32 for i16 {
-    fn to_f32(self) -> f32 { f32::from(self) / 32768.0 }
+    fn to_f32(self) -> f32 {
+        f32::from(self) / 32768.0
+    }
 }
 impl ToF32 for i32 {
-    fn to_f32(self) -> f32 { self as f32 / 2147483648.0 }
+    fn to_f32(self) -> f32 {
+        self as f32 / 2147483648.0
+    }
 }
 impl ToF32 for i64 {
-    fn to_f32(self) -> f32 { (self as f64 / 9223372036854775808.0) as f32 }
+    fn to_f32(self) -> f32 {
+        (self as f64 / 9223372036854775808.0) as f32
+    }
 }
 impl ToF32 for u8 {
-    fn to_f32(self) -> f32 { (f32::from(self) - 128.0) / 128.0 }
+    fn to_f32(self) -> f32 {
+        (f32::from(self) - 128.0) / 128.0
+    }
 }
 impl ToF32 for u16 {
-    fn to_f32(self) -> f32 { (f32::from(self) - 32768.0) / 32768.0 }
+    fn to_f32(self) -> f32 {
+        (f32::from(self) - 32768.0) / 32768.0
+    }
 }
 impl ToF32 for u32 {
-    fn to_f32(self) -> f32 { ((self as f64 - 2147483648.0) / 2147483648.0) as f32 }
+    fn to_f32(self) -> f32 {
+        ((self as f64 - 2147483648.0) / 2147483648.0) as f32
+    }
 }
 impl ToF32 for u64 {
-    fn to_f32(self) -> f32 { (((self as f64) - 9223372036854775808.0) / 9223372036854775808.0) as f32 }
+    fn to_f32(self) -> f32 {
+        (((self as f64) - 9223372036854775808.0) / 9223372036854775808.0) as f32
+    }
 }
 
 /// Converts a normalized f32 sample (-1..1) into a device sample.
@@ -123,22 +163,34 @@ pub(crate) trait FromF32: Copy {
     fn from_f32(v: f32) -> Self;
 }
 impl FromF32 for f32 {
-    fn from_f32(v: f32) -> Self { v }
+    fn from_f32(v: f32) -> Self {
+        v
+    }
 }
 impl FromF32 for f64 {
-    fn from_f32(v: f32) -> Self { f64::from(v) }
+    fn from_f32(v: f32) -> Self {
+        f64::from(v)
+    }
 }
 impl FromF32 for i8 {
-    fn from_f32(v: f32) -> Self { (v.clamp(-1.0, 1.0) * f32::from(i8::MAX)).round() as i8 }
+    fn from_f32(v: f32) -> Self {
+        (v.clamp(-1.0, 1.0) * f32::from(i8::MAX)).round() as i8
+    }
 }
 impl FromF32 for i16 {
-    fn from_f32(v: f32) -> Self { (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16 }
+    fn from_f32(v: f32) -> Self {
+        (v.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() as i16
+    }
 }
 impl FromF32 for i32 {
-    fn from_f32(v: f32) -> Self { (v.clamp(-1.0, 1.0) * i32::MAX as f32) as i32 }
+    fn from_f32(v: f32) -> Self {
+        (v.clamp(-1.0, 1.0) * i32::MAX as f32) as i32
+    }
 }
 impl FromF32 for i64 {
-    fn from_f32(v: f32) -> Self { (f64::from(v.clamp(-1.0, 1.0)) * i64::MAX as f64) as i64 }
+    fn from_f32(v: f32) -> Self {
+        (f64::from(v.clamp(-1.0, 1.0)) * i64::MAX as f64) as i64
+    }
 }
 impl FromF32 for u8 {
     fn from_f32(v: f32) -> Self {
@@ -147,13 +199,14 @@ impl FromF32 for u8 {
 }
 impl FromF32 for u16 {
     fn from_f32(v: f32) -> Self {
-        ((v.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() + f32::from(u16::MAX) / 2.0
-            + 0.5) as u16
+        ((v.clamp(-1.0, 1.0) * f32::from(i16::MAX)).round() + f32::from(u16::MAX) / 2.0 + 0.5)
+            as u16
     }
 }
 impl FromF32 for u32 {
     fn from_f32(v: f32) -> Self {
-        ((f64::from(v.clamp(-1.0, 1.0)) * i32::MAX as f64).round() + f64::from(u32::MAX) / 2.0
+        ((f64::from(v.clamp(-1.0, 1.0)) * i32::MAX as f64).round()
+            + f64::from(u32::MAX) / 2.0
             + 0.5) as u32
     }
 }
@@ -206,7 +259,8 @@ impl RateConverter {
         if frames == 0 {
             return;
         }
-        let frame = |i: u64| &input[(i - self.base) as usize * ch..(i - self.base + 1) as usize * ch];
+        let frame =
+            |i: u64| &input[(i - self.base) as usize * ch..(i - self.base + 1) as usize * ch];
         let usable_end = self.base + frames as u64 - 1; // last frame with a right neighbour inside input
 
         let mut pos = self.pos;
@@ -214,7 +268,11 @@ impl RateConverter {
             let i0 = pos.floor() as u64; // in [base-1, usable_end-1]
             let frac = (pos - i0 as f64) as f32;
             // Left neighbour can be the last frame of the previous call.
-            let a: &[f32] = if i0 < self.base { &self.last } else { frame(i0) };
+            let a: &[f32] = if i0 < self.base {
+                &self.last
+            } else {
+                frame(i0)
+            };
             let b: &[f32] = frame(i0 + 1);
             for c in 0..ch {
                 out.push(a[c] + (b[c] - a[c]) * frac);
@@ -223,12 +281,15 @@ impl RateConverter {
         }
         self.pos = pos;
         self.base += frames as u64;
-        self.last.copy_from_slice(&input[(frames - 1) * ch..frames * ch]);
+        self.last
+            .copy_from_slice(&input[(frames - 1) * ch..frames * ch]);
     }
 }
 
 /// Average a frame of arbitrary channel count down to mono.
-pub(crate) fn frame_to_mono(frame: &[f32]) -> f32 { frame.iter().sum::<f32>() / frame.len() as f32 }
+pub(crate) fn frame_to_mono(frame: &[f32]) -> f32 {
+    frame.iter().sum::<f32>() / frame.len() as f32
+}
 
 // ---------------------------------------------------------------------------
 // Shared state
@@ -243,8 +304,94 @@ struct UserSetting {
 /// Messages to the maintenance thread.
 enum EngineMsg {
     /// Replace the device of a side and restart its stream.
-    SetDevice { input: bool, device: Box<Device> },
+    SetDevice {
+        input: bool,
+        device: Box<Device>,
+    },
     Stop,
+}
+
+/// A user's talking state transition, drained on the connection task and
+/// reported as `TsEvent_UserUpdated`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct TalkingChange {
+    pub(crate) client_id: u64,
+    pub(crate) talking: bool,
+}
+
+/// Per-user remote VAD state (threshold + hangover).
+struct RemoteVad {
+    talking: bool,
+    below_frames: u32,
+}
+
+/// Tracks the talking flag for all users (remote VAD + own transmit state) and
+/// records only state changes.
+struct TalkingTracker {
+    states: HashMap<u64, bool>,
+    remote: HashMap<u64, RemoteVad>,
+    changes: Vec<TalkingChange>,
+}
+
+impl TalkingTracker {
+    fn new() -> Self {
+        Self {
+            states: HashMap::new(),
+            remote: HashMap::new(),
+            changes: Vec::new(),
+        }
+    }
+
+    fn set(&mut self, client_id: u64, talking: bool) {
+        let prev = self.states.get(&client_id).copied().unwrap_or(false);
+        if prev != talking {
+            self.states.insert(client_id, talking);
+            self.changes.push(TalkingChange { client_id, talking });
+        }
+    }
+
+    /// Feed one mixer pull (~20 ms) of a remote client's decoded audio.
+    fn remote_audio(&mut self, client_id: u64, db: f32) {
+        let vad = self.remote.entry(client_id).or_insert(RemoteVad {
+            talking: false,
+            below_frames: 0,
+        });
+        if db > VAD_THRESHOLD_DB {
+            vad.below_frames = 0;
+            if !vad.talking {
+                vad.talking = true;
+                self.set(client_id, true);
+            }
+        } else if vad.talking {
+            vad.below_frames += 1;
+            if vad.below_frames >= VAD_HANGOVER_FRAMES {
+                vad.talking = false;
+                vad.below_frames = 0;
+                self.set(client_id, false);
+            }
+        }
+    }
+
+    fn state(&self, client_id: u64) -> bool {
+        self.states.get(&client_id).copied().unwrap_or(false)
+    }
+
+    fn take_changes(&mut self) -> Vec<TalkingChange> {
+        std::mem::take(&mut self.changes)
+    }
+
+    /// Clear all VAD state and return the ids that were marked talking.
+    fn reset(&mut self) -> Vec<u64> {
+        self.changes.clear();
+        self.remote.clear();
+        let active: Vec<u64> = self
+            .states
+            .iter()
+            .filter_map(|(&id, &talking)| talking.then_some(id))
+            .collect();
+        self.states.clear();
+        active
+    }
 }
 
 /// State shared between the FFI layer, the cpal callbacks and the
@@ -262,6 +409,24 @@ pub(crate) struct AudioEngineShared {
     input_muted: AtomicBool,
     /// Local output mute (zeroes playback).
     output_muted: AtomicBool,
+    /// Capture gate is open and passes PTT/mute (drives playback ducking and
+    /// own-client talking).
+    transmitting: AtomicBool,
+    /// DSP settings (M4). Defaults: noise reduction / transient suppression
+    /// on, echo cancellation off, ducking off.
+    noise_reduction: AtomicBool,
+    transient_suppression: AtomicBool,
+    echo_cancellation: AtomicBool,
+    /// Ducking attenuation in dB (f32 bits), clamped to 0..40.
+    duck_db_bits: AtomicU32,
+    /// Echo canceller: playback reference ring + capture filter state.
+    echo: Mutex<EchoCanceller>,
+    /// Per-user talking state (remote VAD + own transmit) and change queue.
+    talking: Mutex<TalkingTracker>,
+    /// Notification sound folder (None = disabled) and queued sounds mixed
+    /// into the playback stream.
+    notification_dir: Mutex<Option<PathBuf>>,
+    notifications: Arc<Mutex<NotificationQueue>>,
     /// Per user playback volume/mute, applied to new and existing queues.
     user_settings: Mutex<HashMap<u64, UserSetting>>,
     /// Incoming audio mixer, filled by the connection task, drained by the
@@ -278,6 +443,36 @@ impl AudioEngineShared {
         f32::from_bits(self.gate_threshold_bits.load(Ordering::Relaxed))
     }
 
+    fn duck_db(&self) -> f32 {
+        f32::from_bits(self.duck_db_bits.load(Ordering::Relaxed))
+    }
+
+    /// Own client id (0 when unknown/disconnected).
+    fn own_client_id(&self) -> u64 {
+        self.core
+            .upgrade()
+            .map(|c| c.own_client.load(Ordering::Acquire))
+            .unwrap_or(0)
+    }
+
+    /// Record one remote client's per-pull audio level for talking detection.
+    fn note_remote_audio(&self, client_id: u64, db: f32) {
+        if let Ok(mut talking) = self.talking.lock() {
+            talking.remote_audio(client_id, db);
+        }
+    }
+
+    /// Record the own client's transmit state (skipped while the id is 0).
+    fn note_own_talking(&self, transmitting: bool) {
+        let id = self.own_client_id();
+        if id == 0 {
+            return;
+        }
+        if let Ok(mut talking) = self.talking.lock() {
+            talking.set(id, transmitting);
+        }
+    }
+
     /// Playback gain for one user (from the settings map; 1.0 by default).
     pub(crate) fn gain_for(&self, client_id: u64) -> f32 {
         match self.user_settings.lock().unwrap().get(&client_id) {
@@ -291,9 +486,10 @@ impl AudioEngineShared {
         let db = db.clamp(USER_VOLUME_DB_MIN, USER_VOLUME_DB_MAX);
         let gain = {
             let mut settings = self.user_settings.lock().unwrap();
-            let s = settings
-                .entry(client_id)
-                .or_insert(UserSetting { volume_db: 0.0, muted: false });
+            let s = settings.entry(client_id).or_insert(UserSetting {
+                volume_db: 0.0,
+                muted: false,
+            });
             s.volume_db = db;
             user_volume_gain(db, s.muted)
         };
@@ -305,9 +501,10 @@ impl AudioEngineShared {
     pub(crate) fn set_user_muted(&self, client_id: u64, muted: bool) {
         let gain = {
             let mut settings = self.user_settings.lock().unwrap();
-            let s = settings
-                .entry(client_id)
-                .or_insert(UserSetting { volume_db: 0.0, muted: false });
+            let s = settings.entry(client_id).or_insert(UserSetting {
+                volume_db: 0.0,
+                muted: false,
+            });
             s.muted = muted;
             user_volume_gain(s.volume_db, muted)
         };
@@ -322,7 +519,10 @@ impl AudioEngineShared {
             Ok(h) => h,
             Err(_) => return, // poisoned while panicking; drop the update
         };
-        if let Some(queue) = handler.get_mut_queues().get_mut(&ClientId(client_id as u16)) {
+        if let Some(queue) = handler
+            .get_mut_queues()
+            .get_mut(&ClientId(client_id as u16))
+        {
             queue.volume = gain;
         }
     }
@@ -331,7 +531,9 @@ impl AudioEngineShared {
     /// when there is no connection — the mic meter works offline and the
     /// capture keeps running, packets simply have nowhere to go.
     fn send_audio(&self, packet: tsproto_packets::packets::OutPacket) {
-        let Some(core) = self.core.upgrade() else { return };
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
         let tx = core.cmd_tx.lock().unwrap().clone();
         if let Some(tx) = tx {
             let _ = tx.send(Command::SendAudio(packet));
@@ -340,19 +542,28 @@ impl AudioEngineShared {
 
     /// Dispatch a `TsEvent_MicLevel` (through the core event callback).
     fn dispatch_mic_level(&self, level: f32) {
-        let Some(core) = self.core.upgrade() else { return };
+        let Some(core) = self.core.upgrade() else {
+            return;
+        };
         core.dispatch(PreparedEvent::mic_level(level));
     }
 
     /// `'\n'`-separated device names for one direction, default device first.
     pub(crate) fn device_list(&self, input: bool) -> String {
         let mut names: Vec<String> = Vec::new();
-        let default =
-            if input { self.host.default_input_device() } else { self.host.default_output_device() };
+        let default = if input {
+            self.host.default_input_device()
+        } else {
+            self.host.default_output_device()
+        };
         if let Some(d) = &default {
             names.push(d.to_string());
         }
-        let devices = if input { self.host.input_devices() } else { self.host.output_devices() };
+        let devices = if input {
+            self.host.input_devices()
+        } else {
+            self.host.output_devices()
+        };
         if let Ok(devices) = devices {
             for d in devices {
                 let name = d.to_string();
@@ -377,8 +588,11 @@ impl AudioEngineShared {
                 dev.ok_or_else(|| format!("no default {direction} device available"))
             }
             Some(name) => {
-                let devices =
-                    if input { self.host.input_devices() } else { self.host.output_devices() };
+                let devices = if input {
+                    self.host.input_devices()
+                } else {
+                    self.host.output_devices()
+                };
                 match devices {
                     Ok(mut devices) => devices
                         .find(|d| d.to_string() == name)
@@ -398,7 +612,13 @@ impl AudioEngineShared {
     }
 }
 
-fn dir_name(input: bool) -> &'static str { if input { "input" } else { "output" } }
+fn dir_name(input: bool) -> &'static str {
+    if input {
+        "input"
+    } else {
+        "output"
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Stream configuration
@@ -407,13 +627,21 @@ fn dir_name(input: bool) -> &'static str { if input { "input" } else { "output" 
 /// Prefer a 48 kHz config (f32 first, preferred channel count first); fall
 /// back to whatever the device calls its default configuration.
 fn pick_config(
-    device: &Device, input: bool, prefer_channels: u16,
+    device: &Device,
+    input: bool,
+    prefer_channels: u16,
 ) -> Result<(StreamConfig, SampleFormat), String> {
     let direction = dir_name(input);
     let ranges: Vec<cpal::SupportedStreamConfigRange> = if input {
-        device.supported_input_configs().map_err(|e| format!("no supported {direction} configs: {e}"))?.collect()
+        device
+            .supported_input_configs()
+            .map_err(|e| format!("no supported {direction} configs: {e}"))?
+            .collect()
     } else {
-        device.supported_output_configs().map_err(|e| format!("no supported {direction} configs: {e}"))?.collect()
+        device
+            .supported_output_configs()
+            .map_err(|e| format!("no supported {direction} configs: {e}"))?
+            .collect()
     };
 
     let try_pick = |filter: &dyn Fn(&cpal::SupportedStreamConfigRange) -> bool| {
@@ -423,19 +651,20 @@ fn pick_config(
             .find_map(|r| r.try_with_sample_rate(TS_SAMPLE_RATE))
     };
 
-    let config = try_pick(&|r| r.sample_format() == SampleFormat::F32 && r.channels() == prefer_channels)
-        .or_else(|| try_pick(&|r| r.sample_format() == SampleFormat::F32))
-        .or_else(|| try_pick(&|r| r.channels() == prefer_channels))
-        .or_else(|| try_pick(&|_| true))
-        .or_else(|| {
-            // Last resort: whatever the device calls its default.
-            if input {
-                device.default_input_config().ok()
-            } else {
-                device.default_output_config().ok()
-            }
-        })
-        .ok_or_else(|| format!("no usable {direction} configuration found"))?;
+    let config =
+        try_pick(&|r| r.sample_format() == SampleFormat::F32 && r.channels() == prefer_channels)
+            .or_else(|| try_pick(&|r| r.sample_format() == SampleFormat::F32))
+            .or_else(|| try_pick(&|r| r.channels() == prefer_channels))
+            .or_else(|| try_pick(&|_| true))
+            .or_else(|| {
+                // Last resort: whatever the device calls its default.
+                if input {
+                    device.default_input_config().ok()
+                } else {
+                    device.default_output_config().ok()
+                }
+            })
+            .ok_or_else(|| format!("no usable {direction} configuration found"))?;
 
     let mut sc = config.config();
     sc.buffer_size = pick_buffer_size(config.buffer_size());
@@ -470,6 +699,9 @@ struct CaptureState {
     resampled: Vec<f32>,
     /// Mono 48 kHz samples waiting to complete a 20 ms frame.
     out48: Vec<f32>,
+    /// Capture-side DSP state (noise reduction, transient suppression).
+    noise: NoiseReducer,
+    transient: TransientSuppressor,
     /// `None` if opus could not be created (then nothing is transmitted).
     encoder: Option<Encoder>,
     opus_output: [u8; MAX_OPUS_FRAME_SIZE],
@@ -480,8 +712,11 @@ struct CaptureState {
 
 impl CaptureState {
     fn new(engine: Arc<AudioEngineShared>, rate: u32, channels: usize) -> Self {
-        let encoder = match Encoder::new(OpusSampleRate::Hz48000, OpusChannels::Mono, Application::Voip)
-        {
+        let encoder = match Encoder::new(
+            OpusSampleRate::Hz48000,
+            OpusChannels::Mono,
+            Application::Voip,
+        ) {
             Ok(e) => Some(e),
             // Cannot happen with valid constants; keep the meter running muted.
             Err(e) => {
@@ -496,6 +731,8 @@ impl CaptureState {
             scratch: Vec::new(),
             resampled: Vec::new(),
             out48: Vec::new(),
+            noise: NoiseReducer::new(),
+            transient: TransientSuppressor::new(),
             encoder,
             opus_output: [0; MAX_OPUS_FRAME_SIZE],
             frames_seen: 0,
@@ -515,22 +752,37 @@ impl CaptureState {
             self.out48.push(frame_to_mono(frame));
         }
         while self.out48.len() >= FRAME_SAMPLES {
-            let frame: Vec<f32> = self.out48.drain(..FRAME_SAMPLES).collect();
-            self.handle_frame(&frame);
+            let mut frame: Vec<f32> = self.out48.drain(..FRAME_SAMPLES).collect();
+            self.handle_frame(&mut frame);
         }
     }
 
-    fn handle_frame(&mut self, frame: &[f32]) {
+    fn handle_frame(&mut self, frame: &mut [f32]) {
+        let engine = &*self.engine;
+        // DSP chain on the mono 48 kHz frame, before the meter and gate so
+        // both reflect what the server would actually hear:
+        // echo cancellation → noise reduction → transient suppression.
+        if engine.echo_cancellation.load(Ordering::Relaxed) {
+            if let Ok(mut echo) = engine.echo.lock() {
+                echo.process_frame(frame);
+            }
+        }
+        if engine.noise_reduction.load(Ordering::Relaxed) {
+            self.noise.process(frame);
+        }
+        if engine.transient_suppression.load(Ordering::Relaxed) {
+            self.transient.process(frame);
+        }
+
         let sum_sq: f32 = frame.iter().map(|s| s * s).sum();
         let rms = (sum_sq / frame.len() as f32).sqrt();
         let db = rms_to_dbfs(rms);
 
         self.frames_seen += 1;
         if self.frames_seen.is_multiple_of(MIC_LEVEL_EVERY_FRAMES) {
-            self.engine.dispatch_mic_level(db_to_level(db));
+            engine.dispatch_mic_level(db_to_level(db));
         }
 
-        let engine = &*self.engine;
         let transmit = should_transmit(
             db,
             engine.gate_threshold_db(),
@@ -538,6 +790,8 @@ impl CaptureState {
             engine.ptt_enabled.load(Ordering::Relaxed),
             engine.ptt_pressed.load(Ordering::Relaxed),
         );
+        engine.transmitting.store(transmit, Ordering::Relaxed);
+        engine.note_own_talking(transmit);
 
         if transmit {
             if let Some(encoder) = &mut self.encoder {
@@ -585,6 +839,8 @@ struct PlaybackState {
     resampled: Vec<f32>,
     /// Device-rate samples (device channels) waiting for the callback.
     outq: Vec<f32>,
+    /// Smoothed playback ducking gain while transmitting.
+    duck: Duck,
 }
 
 impl PlaybackState {
@@ -596,6 +852,7 @@ impl PlaybackState {
             pull: Vec::new(),
             resampled: Vec::new(),
             outq: Vec::new(),
+            duck: Duck::new(),
         }
     }
 
@@ -621,12 +878,39 @@ impl PlaybackState {
             // adds into the buffer, so it must be zeroed first.
             self.pull.clear();
             self.pull.resize(FRAME_SAMPLES * 2, 0.0);
+            let engine = &self.engine;
             {
-                let mut handler = match self.engine.handler.lock() {
+                let mut handler = match engine.handler.lock() {
                     Ok(h) => h,
                     Err(_) => break, // poisoned; leave the rest silent
                 };
-                handler.fill_buffer(&mut self.pull);
+                // Per-user talking detection: the processor runs before the
+                // per-user volume is applied and receives each queue's slice.
+                handler.fill_buffer_with_proc(&mut self.pull, |id, samples| {
+                    let rms = if samples.is_empty() {
+                        0.0
+                    } else {
+                        (samples.iter().map(|s| s * s).sum::<f32>() / samples.len() as f32).sqrt()
+                    };
+                    engine.note_remote_audio(id.0 as u64, rms_to_dbfs(rms));
+                });
+            }
+            // Playback ducking while transmitting, after the mix and before
+            // device rate/channel conversion. The echo canceller's reference
+            // is the (post-duck) mono 48 kHz playback mix.
+            let target = duck_target_gain(
+                engine.duck_db(),
+                engine.transmitting.load(Ordering::Relaxed),
+            );
+            self.duck.process(&mut self.pull, 2, target);
+            // Notification sounds mix additively into the output mix.
+            if let Ok(mut notifications) = engine.notifications.lock() {
+                notifications.mix_into(&mut self.pull);
+            }
+            if engine.echo_cancellation.load(Ordering::Relaxed) {
+                if let Ok(mut echo) = engine.echo.lock() {
+                    echo.push_reference_stereo(&self.pull);
+                }
             }
             let before = self.outq.len();
             self.resampled.clear();
@@ -672,6 +956,9 @@ impl PlaybackState {
 pub(crate) struct AudioEngine {
     shared: Arc<AudioEngineShared>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// Sender to the notification decode/cache worker (and its handle).
+    notify_tx: Mutex<Option<Sender<NotifyMsg>>>,
+    notify_thread: Mutex<Option<JoinHandle<()>>>,
 }
 
 impl AudioEngine {
@@ -686,6 +973,15 @@ impl AudioEngine {
             ptt_pressed: AtomicBool::new(false),
             input_muted: AtomicBool::new(false),
             output_muted: AtomicBool::new(false),
+            transmitting: AtomicBool::new(false),
+            noise_reduction: AtomicBool::new(true),
+            transient_suppression: AtomicBool::new(true),
+            echo_cancellation: AtomicBool::new(false),
+            duck_db_bits: AtomicU32::new(0.0f32.to_bits()),
+            echo: Mutex::new(EchoCanceller::new()),
+            talking: Mutex::new(TalkingTracker::new()),
+            notification_dir: Mutex::new(None),
+            notifications: Arc::new(Mutex::new(NotificationQueue::new())),
             user_settings: Mutex::new(HashMap::new()),
             handler: Arc::new(Mutex::new(AudioHandler::new())),
             host: pick_host(),
@@ -699,21 +995,68 @@ impl AudioEngine {
         let handle = std::thread::Builder::new()
             .name("tomospeak-audio".into())
             .spawn(move || maintenance_loop(thread_shared, ctrl_rx));
-        match handle {
-            Ok(handle) => Self { shared, thread: Mutex::new(Some(handle)) },
+        let thread = match handle {
+            Ok(handle) => Some(handle),
             // The core stays usable without audio.
             Err(e) => {
                 tracing::error!("Failed to spawn the audio maintenance thread: {e}");
-                Self { shared, thread: Mutex::new(None) }
+                None
             }
+        };
+
+        // Background notification decode/cache worker. Failure is non-fatal:
+        // notification triggers are then quietly ignored.
+        let (notify_tx, notify_rx) = std::sync::mpsc::channel();
+        let notify_queue = shared.notifications.clone();
+        let (notify_tx, notify_thread) = match std::thread::Builder::new()
+            .name("tomospeak-notify".into())
+            .spawn(move || notify_loop(notify_queue, notify_rx))
+        {
+            Ok(handle) => (Some(notify_tx), Some(handle)),
+            Err(e) => {
+                tracing::error!("Failed to spawn the notification worker thread: {e}");
+                (None, None)
+            }
+        };
+
+        Self {
+            shared,
+            thread: Mutex::new(thread),
+            notify_tx: Mutex::new(notify_tx),
+            notify_thread: Mutex::new(notify_thread),
         }
     }
 
-    /// Clear all playback queues (called when a connection ends so no stale
-    /// talkers keep playing).
+    /// Clear all playback queues and VAD state (called when a connection ends
+    /// so no stale talkers keep playing or stay marked as talking).
     pub(crate) fn reset_mixer(&self) {
         if let Ok(mut handler) = self.shared.handler.lock() {
             handler.reset();
+        }
+        let _ = self.reset_talking();
+    }
+
+    /// Drain the talking state change queue.
+    pub(crate) fn take_talking_changes(&self) -> Vec<TalkingChange> {
+        match self.shared.talking.lock() {
+            Ok(mut talking) => talking.take_changes(),
+            Err(_) => Vec::new(),
+        }
+    }
+
+    /// Current talking state for one client (false when unknown).
+    pub(crate) fn talking_state(&self, client_id: u64) -> bool {
+        match self.shared.talking.lock() {
+            Ok(talking) => talking.state(client_id),
+            Err(_) => false,
+        }
+    }
+
+    /// Clear VAD/talking state and return the clients that were talking.
+    pub(crate) fn reset_talking(&self) -> Vec<u64> {
+        match self.shared.talking.lock() {
+            Ok(mut talking) => talking.reset(),
+            Err(_) => Vec::new(),
         }
     }
 
@@ -727,10 +1070,21 @@ impl AudioEngine {
         if let Some(handle) = handle {
             let _ = handle.join();
         }
+        // Stop the notification worker (dropping streams first means no
+        // playback callback can touch the notification queue afterwards).
+        if let Some(tx) = self.notify_tx.lock().unwrap().take() {
+            let _ = tx.send(NotifyMsg::Stop);
+        }
+        let notify_handle = self.notify_thread.lock().unwrap().take();
+        if let Some(handle) = notify_handle {
+            let _ = handle.join();
+        }
     }
 
     /// Device list for one direction.
-    pub(crate) fn device_list(&self, input: bool) -> String { self.shared.device_list(input) }
+    pub(crate) fn device_list(&self, input: bool) -> String {
+        self.shared.device_list(input)
+    }
 
     /// Select a device by display name (None = system default) and restart
     /// the corresponding stream.
@@ -750,7 +1104,9 @@ impl AudioEngine {
 
     pub(crate) fn set_gate_threshold_db(&self, db: f32) {
         let db = db.clamp(GATE_DB_MIN, GATE_DB_MAX);
-        self.shared.gate_threshold_bits.store(db.to_bits(), Ordering::Relaxed);
+        self.shared
+            .gate_threshold_bits
+            .store(db.to_bits(), Ordering::Relaxed);
     }
 
     pub(crate) fn set_ptt_enabled(&self, enabled: bool) {
@@ -761,11 +1117,68 @@ impl AudioEngine {
         self.shared.ptt_pressed.store(pressed, Ordering::Relaxed);
     }
 
+    pub(crate) fn set_noise_reduction(&self, enabled: bool) {
+        self.shared
+            .noise_reduction
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_transient_suppression(&self, enabled: bool) {
+        self.shared
+            .transient_suppression
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_echo_cancellation(&self, enabled: bool) {
+        self.shared
+            .echo_cancellation
+            .store(enabled, Ordering::Relaxed);
+    }
+
+    pub(crate) fn set_playback_duck_db(&self, db: f32) {
+        let db = db.clamp(DUCK_DB_MIN, DUCK_DB_MAX);
+        self.shared
+            .duck_db_bits
+            .store(db.to_bits(), Ordering::Relaxed);
+    }
+
+    /// Set the notification sound folder (None = disabled). Validation is
+    /// lazy: the directory is only touched when a sound is triggered.
+    pub(crate) fn set_notification_dir(&self, dir: Option<&str>) {
+        let path = dir.filter(|d| !d.is_empty()).map(PathBuf::from);
+        if let Ok(mut slot) = self.shared.notification_dir.lock() {
+            *slot = path;
+        }
+    }
+
+    /// Queue `"<dir>/<event>.wav"` for playback. Never blocks: sanitizing and
+    /// resolve errors are silent by design.
+    pub(crate) fn play_notification(&self, event: &str) {
+        let Some(event) = sanitize_event(event) else {
+            return;
+        };
+        let dir = match self.shared.notification_dir.lock() {
+            Ok(slot) => slot.clone(),
+            Err(_) => None,
+        };
+        let Some(dir) = dir else { return };
+        if let Some(tx) = self.notify_tx.lock().unwrap().as_ref() {
+            let _ = tx.send(NotifyMsg::Play {
+                dir,
+                event: event.to_owned(),
+            });
+        }
+    }
+
     /// The shared mixer (filled by the connection task, drained by playback).
-    pub(crate) fn mixer(&self) -> &Arc<Mutex<AudioHandler<ClientId>>> { &self.shared.handler }
+    pub(crate) fn mixer(&self) -> &Arc<Mutex<AudioHandler<ClientId>>> {
+        &self.shared.handler
+    }
 
     /// Playback gain for one user from the stored settings.
-    pub(crate) fn gain_for(&self, client_id: u64) -> f32 { self.shared.gain_for(client_id) }
+    pub(crate) fn gain_for(&self, client_id: u64) -> f32 {
+        self.shared.gain_for(client_id)
+    }
 
     /// Set (and clamp) the per user volume, in dB.
     pub(crate) fn set_user_volume(&self, client_id: u64, db: f32) -> f32 {
@@ -793,7 +1206,10 @@ fn pick_host() -> cpal::Host {
     for id in cpal::available_hosts() {
         if let Ok(host) = cpal::host_from_id(id) {
             if has_devices(&host) {
-                tracing::info!(?id, "Default audio host has no devices, using this one instead");
+                tracing::info!(
+                    ?id,
+                    "Default audio host has no devices, using this one instead"
+                );
                 return host;
             }
         }
@@ -806,10 +1222,8 @@ fn pick_host() -> cpal::Host {
 fn maintenance_loop(shared: Arc<AudioEngineShared>, rx: Receiver<EngineMsg>) {
     // Start with the system default devices; if none exist yet, the retry
     // pass below opens them as soon as a device appears.
-    let mut input: Option<Side> =
-        shared.host.default_input_device().map(Side::new);
-    let mut output: Option<Side> =
-        shared.host.default_output_device().map(Side::new);
+    let mut input: Option<Side> = shared.host.default_input_device().map(Side::new);
+    let mut output: Option<Side> = shared.host.default_output_device().map(Side::new);
     if input.is_none() {
         tracing::warn!("No default audio input device available; will retry");
     }
@@ -821,7 +1235,10 @@ fn maintenance_loop(shared: Arc<AudioEngineShared>, rx: Receiver<EngineMsg>) {
         // Handle control messages, waking regularly for retries.
         match rx.recv_timeout(RETRY_INTERVAL) {
             Ok(EngineMsg::Stop) => break,
-            Ok(EngineMsg::SetDevice { input: is_input, device }) => {
+            Ok(EngineMsg::SetDevice {
+                input: is_input,
+                device,
+            }) => {
                 let side = if is_input { &mut input } else { &mut output };
                 *side = Some(Side::new(*device));
                 if let Some(side) = side {
@@ -859,7 +1276,11 @@ struct Side {
 
 impl Side {
     fn new(device: Device) -> Self {
-        Self { device, stream: None, dead: Arc::new(AtomicBool::new(false)) }
+        Self {
+            device,
+            stream: None,
+            dead: Arc::new(AtomicBool::new(false)),
+        }
     }
 
     fn open(&mut self, shared: &Arc<AudioEngineShared>, input: bool) {
@@ -874,17 +1295,26 @@ impl Side {
                 self.stream = Some(stream);
             }
             Err(e) => {
-                tracing::warn!("Failed to open {} audio device (will retry): {e}", dir_name(input));
+                tracing::warn!(
+                    "Failed to open {} audio device (will retry): {e}",
+                    dir_name(input)
+                );
             }
         }
     }
 }
 
 fn open_input_stream(
-    shared: &Arc<AudioEngineShared>, device: &Device, dead: Arc<AtomicBool>,
+    shared: &Arc<AudioEngineShared>,
+    device: &Device,
+    dead: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let (config, format) = pick_config(device, true, 1)?;
-    tracing::info!("Capture config: {} Hz, {} ch, {format:?}", config.sample_rate, config.channels);
+    tracing::info!(
+        "Capture config: {} Hz, {} ch, {format:?}",
+        config.sample_rate,
+        config.channels
+    );
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
     let engine = shared.clone();
@@ -920,10 +1350,16 @@ fn open_input_stream(
 }
 
 fn open_output_stream(
-    shared: &Arc<AudioEngineShared>, device: &Device, dead: Arc<AtomicBool>,
+    shared: &Arc<AudioEngineShared>,
+    device: &Device,
+    dead: Arc<AtomicBool>,
 ) -> Result<Stream, String> {
     let (config, format) = pick_config(device, false, 2)?;
-    tracing::info!("Playback config: {} Hz, {} ch, {format:?}", config.sample_rate, config.channels);
+    tracing::info!(
+        "Playback config: {} Hz, {} ch, {format:?}",
+        config.sample_rate,
+        config.channels
+    );
     let channels = usize::from(config.channels);
     let rate = config.sample_rate;
     let engine = shared.clone();
@@ -986,7 +1422,10 @@ mod tests {
         let open = |muted, ptt_on, ptt| should_transmit(-30.0, -50.0, muted, ptt_on, ptt);
         assert!(open(false, false, false));
         assert!(!open(true, false, false), "input muted must gate");
-        assert!(!open(false, true, false), "PTT enabled but not pressed must gate");
+        assert!(
+            !open(false, true, false),
+            "PTT enabled but not pressed must gate"
+        );
         assert!(open(false, true, true), "PTT enabled and pressed transmits");
 
         // Below the threshold: silent.
@@ -1053,7 +1492,11 @@ mod tests {
         assert_eq!(split_out.len(), whole_out.len());
         // One output stays deferred per stream; the rest tracks the rate.
         let expected = (total_frames as f64 - 1.0) * f64::from(rate_to) / f64::from(rate_from);
-        assert!((whole_out.len() as f64 - expected).abs() < 2.0, "{}", whole_out.len());
+        assert!(
+            (whole_out.len() as f64 - expected).abs() < 2.0,
+            "{}",
+            whole_out.len()
+        );
         for (a, b) in whole_out.iter().zip(&split_out) {
             assert!((a - b).abs() < 1e-5, "{a} vs {b}");
         }
@@ -1090,8 +1533,12 @@ mod tests {
     fn opus_encode_decode_loopback_is_not_silent() {
         use tsproto_packets::packets::{Direction, InAudioBuf};
 
-        let encoder = Encoder::new(OpusSampleRate::Hz48000, OpusChannels::Mono, Application::Voip)
-            .unwrap();
+        let encoder = Encoder::new(
+            OpusSampleRate::Hz48000,
+            OpusChannels::Mono,
+            Application::Voip,
+        )
+        .unwrap();
         let mut handler = AudioHandler::<ClientId>::new();
         let sender = ClientId(7);
 
@@ -1100,8 +1547,7 @@ mod tests {
         for id in 0u16..5 {
             let frame: Vec<f32> = (0..FRAME_SAMPLES)
                 .map(|i| {
-                    (std::f32::consts::TAU * 440.0
-                        * ((id as usize * FRAME_SAMPLES + i) as f32)
+                    (std::f32::consts::TAU * 440.0 * ((id as usize * FRAME_SAMPLES + i) as f32)
                         / TS_SAMPLE_RATE as f32)
                         .sin()
                 })
@@ -1137,5 +1583,91 @@ mod tests {
         let rms = (energy / got_samples as f32).sqrt();
         assert!(rms > 0.01, "decoded sine should be loud, rms = {rms}");
     }
-}
 
+    #[test]
+    fn talking_vad_reports_only_changes_and_honours_hangover() {
+        let mut tracker = TalkingTracker::new();
+        assert!(!tracker.state(7));
+
+        // Loud audio: silence → talking, one change recorded.
+        tracker.remote_audio(7, -30.0);
+        assert!(tracker.state(7));
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 7,
+                talking: true
+            }]
+        );
+        // Continuous loud levels do not produce more changes.
+        tracker.remote_audio(7, -20.0);
+        assert!(tracker.take_changes().is_empty());
+
+        // Below threshold: stays talking during the 600 ms hangover.
+        for _ in 0..(VAD_HANGOVER_FRAMES - 1) {
+            tracker.remote_audio(7, -70.0);
+            assert!(tracker.state(7), "still in hangover");
+        }
+        assert!(tracker.take_changes().is_empty());
+        // One more silent frame ends the hangover, recording talking = false.
+        tracker.remote_audio(7, -70.0);
+        assert!(!tracker.state(7));
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 7,
+                talking: false
+            }]
+        );
+
+        // A brief dip resets the hangover counter while talking resumes.
+        tracker.remote_audio(7, -30.0);
+        tracker.take_changes();
+        for _ in 0..(VAD_HANGOVER_FRAMES - 2) {
+            tracker.remote_audio(7, -70.0);
+        }
+        tracker.remote_audio(7, -30.0); // loud again before hangover expires
+        for _ in 0..(VAD_HANGOVER_FRAMES + 2) {
+            tracker.remote_audio(7, -70.0);
+        }
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 7,
+                talking: false
+            }]
+        );
+    }
+
+    #[test]
+    fn talking_tracker_own_transmit_and_reset() {
+        let mut tracker = TalkingTracker::new();
+        tracker.set(3, true);
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 3,
+                talking: true
+            }]
+        );
+        tracker.set(3, true); // duplicate: no new change
+        tracker.set(9, false); // unknown false: no change
+        assert!(tracker.take_changes().is_empty());
+        tracker.set(5, true);
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 5,
+                talking: true
+            }]
+        );
+
+        // Reset returns everyone currently talking and clears the queue/state.
+        tracker.set(3, false); // queued change is discarded by reset
+        let mut active = tracker.reset();
+        active.sort_unstable();
+        assert_eq!(active, vec![5]);
+        assert!(!tracker.state(5));
+        assert!(tracker.take_changes().is_empty());
+    }
+}

@@ -33,6 +33,12 @@ public:
     void setGateThresholdDb(float db) override;
     void setPttEnabled(bool enabled) override;
     void setPttPressed(bool pressed) override;
+    void setNoiseReduction(bool enabled) override;
+    void setTransientSuppression(bool enabled) override;
+    void setEchoCancellation(bool enabled) override;
+    void setDuckDb(float db) override;
+    void setNotificationDir(const QString& dir) override;
+    void playNotification(const QString& event) override;
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }
@@ -55,6 +61,7 @@ public:
     void sendChannelMessage(const QString& text) override; /* 已弃用，仅占位 */
     void setClientDescription(quint64 clientId, const QString& text) override;
     void poke(quint64 clientId) override;
+    void sendPrivateMessage(quint64 clientId, const QString& text) override;
     void setUserVolume(quint64 clientId, float db) override;
     void muteUser(quint64 clientId, bool muted) override;
     void kickUser(quint64 clientId, const QString& reason) override;

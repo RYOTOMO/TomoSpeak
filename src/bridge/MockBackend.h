@@ -29,6 +29,12 @@ public:
     void setGateThresholdDb(float db) override { m_gateDb = db; }
     void setPttEnabled(bool enabled) override { m_pttEnabled = enabled; }
     void setPttPressed(bool pressed) override { m_pttPressed = pressed; }
+    void setNoiseReduction(bool enabled) override { m_dspNoise = enabled; }
+    void setTransientSuppression(bool enabled) override { m_dspTransient = enabled; }
+    void setEchoCancellation(bool enabled) override { m_dspEcho = enabled; }
+    void setDuckDb(float db) override { m_duckDb = db; }
+    void setNotificationDir(const QString& dir) override { m_notifyDir = dir; }
+    void playNotification(const QString& event) override { Q_UNUSED(event); }
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }
@@ -51,6 +57,7 @@ public:
     void sendChannelMessage(const QString& text) override;
     void setClientDescription(quint64 clientId, const QString& text) override;
     void poke(quint64 clientId) override;
+    void sendPrivateMessage(quint64 clientId, const QString& text) override;
     void setUserVolume(quint64 clientId, float db) override;
     void muteUser(quint64 clientId, bool muted) override;
     void kickUser(quint64 clientId, const QString& reason) override;
@@ -99,4 +106,9 @@ private:
     float m_gateDb = -30.f;
     bool m_pttEnabled = false;
     bool m_pttPressed = false;
+    bool m_dspNoise = true;
+    bool m_dspTransient = true;
+    bool m_dspEcho = false;
+    float m_duckDb = 0.f;
+    QString m_notifyDir;
 };

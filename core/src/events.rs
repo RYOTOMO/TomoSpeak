@@ -12,13 +12,11 @@ use tsclientlib::events::{Event, PropertyId};
 use tsclientlib::messages::s2c::InClientPermListPart;
 use tsclientlib::sync::SyncConnection;
 use tsclientlib::{
-    data, ClientId, ClientDbId, Connection, DisconnectOptions, MessageTarget, Reason,
+    data, ClientDbId, ClientId, Connection, DisconnectOptions, MessageTarget, Reason,
 };
 
 use crate::commands::{self, Command};
-use crate::{
-    format_user_server_groups, Inner, TsChannel, TsEvent, TsEventKind, TsUser, UserMeta,
-};
+use crate::{format_user_server_groups, Inner, TsChannel, TsEvent, TsEventKind, TsUser, UserMeta};
 
 /// How long to wait for the server to acknowledge our disconnect before
 /// tearing the connection down anyway.
@@ -56,20 +54,36 @@ pub(crate) struct OwnedUser {
 
 impl PreparedEvent {
     pub(crate) fn simple(kind: TsEventKind) -> Self {
-        Self { kind, text: None, target_id: 0, level: 0.0, channels: None, users: None }
+        Self {
+            kind,
+            text: None,
+            target_id: 0,
+            level: 0.0,
+            channels: None,
+            users: None,
+        }
     }
 
     pub(crate) fn text(kind: TsEventKind, text: impl Into<String>) -> Self {
-        Self { text: Some(text.into()), ..Self::simple(kind) }
+        Self {
+            text: Some(text.into()),
+            ..Self::simple(kind)
+        }
     }
 
     /// A live microphone level report (0..1).
     pub(crate) fn mic_level(level: f32) -> Self {
-        Self { level, ..Self::simple(TsEventKind::MicLevel) }
+        Self {
+            level,
+            ..Self::simple(TsEventKind::MicLevel)
+        }
     }
 
     fn text_id(kind: TsEventKind, text: impl Into<String>, target_id: u64) -> Self {
-        Self { target_id, ..Self::text(kind, text) }
+        Self {
+            target_id,
+            ..Self::text(kind, text)
+        }
     }
 }
 
@@ -165,7 +179,9 @@ impl CStringOrEmpty {
         Self(Some(std::ffi::CString::new(cleaned).unwrap_or_default()))
     }
 
-    fn empty() -> Self { Self(None) }
+    fn empty() -> Self {
+        Self(None)
+    }
 
     /// NULL when there is no text, a NUL-terminated string otherwise.
     fn as_ptr(&self) -> *const std::ffi::c_char {
@@ -236,6 +252,7 @@ async fn run_connection(
     let mut ever_connected = false;
     let mut disconnecting = false;
     let mut disconnect_deadline: Option<tokio::time::Instant> = None;
+    let mut talking_tick = tokio::time::interval(Duration::from_millis(250));
 
     let end = loop {
         // Resolved once the disconnect deadline is reached; stays pending
@@ -308,6 +325,9 @@ async fn run_connection(
                     break TaskEnd::Failed(msg);
                 }
             },
+            _ = talking_tick.tick() => {
+                drain_talking_changes(&con, &inner);
+            }
             _ = &mut deadline_fut => break TaskEnd::DisconnectedByUs,
         }
     };
@@ -315,6 +335,7 @@ async fn run_connection(
     // We are done: mark us disconnected and release the command channel so
     // FFI calls report "not connected" and a new `ts_connect` can start.
     inner.set_connected(false);
+    let own_before_reset = inner.own_client.load(Ordering::Acquire);
     inner.own_client.store(0, Ordering::Release);
     drop(inner.cmd_tx.lock().unwrap().take());
     // Group caches only reflect a live connection.
@@ -325,14 +346,45 @@ async fn run_connection(
     // Persist the possibly increased identity counter/level.
     if ever_connected {
         if let Some(identity) = con.get_options().get_identity().cloned() {
-            let res = inner.identity.lock().unwrap().update_active_identity(identity);
+            let res = inner
+                .identity
+                .lock()
+                .unwrap()
+                .update_active_identity(identity);
             if let Err(e) = res {
                 tracing::warn!("Failed to persist identity after disconnect: {e}");
             }
         }
     }
-    // Clear stale talkers/playback state from the audio engine.
+    // Clear the talking flag for every client still marked talking, before
+    // the Disconnected event reaches the UI. Then reset the audio engine's
+    // VAD/playback state.
     if let Some(engine) = inner.audio() {
+        let still_talking = engine.reset_talking();
+        if let Ok(state) = con.get_state() {
+            for id in still_talking {
+                let user = match state.clients.get(&ClientId(id as u16)) {
+                    Some(client) => Some(client_to_user(client, false)),
+                    None if id == own_before_reset => Some(OwnedUser {
+                        id,
+                        channel_id: 0,
+                        nickname: String::new(),
+                        input_muted: false,
+                        output_muted: false,
+                        away: false,
+                        talking: false,
+                    }),
+                    None => None,
+                };
+                if let Some(user) = user {
+                    inner.dispatch(PreparedEvent {
+                        users: Some(vec![user]),
+                        target_id: id,
+                        ..PreparedEvent::simple(TsEventKind::UserUpdated)
+                    });
+                }
+            }
+        }
         engine.reset_mixer();
     }
 
@@ -349,6 +401,42 @@ async fn run_connection(
     } else {
         // The connection attempt never completed: report it as failed.
         inner.dispatch(PreparedEvent::text(TsEventKind::ConnectFailed, reason));
+    }
+}
+
+/// Drain the talking state changes collected by the audio engine and dispatch
+/// one `TsEvent_UserUpdated` per change for clients known to the connection.
+fn drain_talking_changes(con: &SyncConnection, inner: &Arc<Inner>) {
+    let Some(engine) = inner.audio() else { return };
+    let changes = engine.take_talking_changes();
+    if changes.is_empty() {
+        return;
+    }
+    let own = inner.own_client.load(Ordering::Acquire);
+    let state = match con.get_state() {
+        Ok(state) => state,
+        Err(_) => return,
+    };
+    for change in changes {
+        let id = change.client_id;
+        let user = match state.clients.get(&ClientId(id as u16)) {
+            Some(client) => client_to_user(client, engine.talking_state(id)),
+            None if id == own => OwnedUser {
+                id,
+                channel_id: 0,
+                nickname: String::new(),
+                input_muted: false,
+                output_muted: false,
+                away: false,
+                talking: engine.talking_state(id),
+            },
+            None => continue,
+        };
+        inner.dispatch(PreparedEvent {
+            users: Some(vec![user]),
+            target_id: id,
+            ..PreparedEvent::simple(TsEventKind::UserUpdated)
+        });
     }
 }
 
@@ -395,7 +483,9 @@ fn handle_stream_item(
                     return Ok(());
                 }
             };
-            let Some(engine) = inner.audio() else { return Ok(()) };
+            let Some(engine) = inner.audio() else {
+                return Ok(());
+            };
             // Read the user's gain before locking the mixer (lock ordering).
             let gain = engine.gain_for(sender.0 as u64);
             let mut handler = match engine.mixer().lock() {
@@ -435,9 +525,9 @@ fn scope(id: &PropertyId) -> Scope {
     match id {
         // Server/channel groups are separate objects, not server properties.
         PropertyId::ServerGroup(_) | PropertyId::ChannelGroup(_) => Scope::Other,
-        PropertyId::Server
-        | PropertyId::OptionalServerData
-        | PropertyId::ConnectionServerData => Scope::Server,
+        PropertyId::Server | PropertyId::OptionalServerData | PropertyId::ConnectionServerData => {
+            Scope::Server
+        }
         PropertyId::Channel(_) | PropertyId::OptionalChannelData(_) => Scope::Channel,
         PropertyId::Client(_)
         | PropertyId::OptionalClientData(_)
@@ -521,17 +611,15 @@ fn handle_book_events(
                     _ => {}
                 }
             }
-            Event::PropertyChanged { id, .. } => {
-                match scope(&id) {
-                    Scope::Server => batch.server_dirty = true,
-                    Scope::Channel => batch.channel_dirty = true,
-                    Scope::Client => match client_id_of(&id) {
-                        Some(id) => batch.user_updates.push(id),
-                        None => batch.user_dirty = true,
-                    },
-                    Scope::Other => {}
-                }
-            }
+            Event::PropertyChanged { id, .. } => match scope(&id) {
+                Scope::Server => batch.server_dirty = true,
+                Scope::Channel => batch.channel_dirty = true,
+                Scope::Client => match client_id_of(&id) {
+                    Some(id) => batch.user_updates.push(id),
+                    None => batch.user_dirty = true,
+                },
+                Scope::Other => {}
+            },
             Event::PropertyRemoved { id, .. } => match scope(&id) {
                 Scope::Channel => batch.channel_dirty = true,
                 Scope::Client => {
@@ -548,15 +636,18 @@ fn handle_book_events(
                 }
                 _ => {}
             },
-            Event::Message { target, invoker, message } => {
+            Event::Message {
+                target,
+                invoker,
+                message,
+            } => {
                 // Both channel/server messages and private messages arrive as
                 // `Message`; pokes are distinguishable by the target.
                 let kind = match target {
                     MessageTarget::Poke(_) => TsEventKind::PokeReceived,
                     _ => TsEventKind::MessageReceived,
                 };
-                inner
-                    .dispatch(PreparedEvent::text_id(kind, message, invoker.id.0 as u64));
+                inner.dispatch(PreparedEvent::text_id(kind, message, invoker.id.0 as u64));
             }
         }
     }
@@ -570,7 +661,10 @@ fn handle_book_events(
     // Emit the accumulated state changes once per batch so a burst of events
     // (like the initial channellist/clientslist) produces one list event.
     if batch.server_dirty {
-        let name = con.get_state().map(|s| s.server.name.clone()).unwrap_or_default();
+        let name = con
+            .get_state()
+            .map(|s| s.server.name.clone())
+            .unwrap_or_default();
         inner.dispatch(PreparedEvent::text(TsEventKind::ServerUpdated, name));
     }
     if batch.channel_dirty || batch.user_dirty {
@@ -584,17 +678,22 @@ fn handle_book_events(
             inner.dispatch(build_channel_list_event(state));
         }
         if batch.user_dirty {
-            inner.dispatch(build_user_list_event(state));
+            inner.dispatch(build_user_list_event(state, |id| {
+                inner.audio().is_some_and(|e| e.talking_state(id))
+            }));
         }
     }
     for id in batch.user_updates {
         let user_info = con.get_state().ok().and_then(|state| {
             state.clients.get(&id).map(|client| {
                 let groups_changed = sync_user_meta(inner, client);
-                (client_to_user(client), groups_changed)
+                let talking = inner.audio().is_some_and(|e| e.talking_state(id.0 as u64));
+                (client_to_user(client, talking), groups_changed)
             })
         });
-        let Some((user, groups_changed)) = user_info else { continue };
+        let Some((user, groups_changed)) = user_info else {
+            continue;
+        };
         inner.dispatch(PreparedEvent {
             users: Some(vec![user]),
             target_id: id.0 as u64,
@@ -673,7 +772,14 @@ fn initialize_server_state(con: &mut SyncConnection, inner: &Arc<Inner>) {
 
     // channellist -topic -flags -voice -limits -icon -secondsempty
     let mut cmd = tsclientlib::messages::c2s::OutChannelListRequestMessage::new();
-    for flag in ["-topic", "-flags", "-voice", "-limits", "-icon", "-secondsempty"] {
+    for flag in [
+        "-topic",
+        "-flags",
+        "-voice",
+        "-limits",
+        "-icon",
+        "-secondsempty",
+    ] {
         // An argument with an empty value is written without `=`, i.e. a flag.
         cmd.write_arg(flag, &"");
     }
@@ -682,14 +788,10 @@ fn initialize_server_state(con: &mut SyncConnection, inner: &Arc<Inner>) {
     }
 
     // servergrouplist / channelgrouplist (may be denied by server permissions)
-    if let Err(e) =
-        tsclientlib::messages::c2s::OutServerGroupListRequestMessage::new().send(con)
-    {
+    if let Err(e) = tsclientlib::messages::c2s::OutServerGroupListRequestMessage::new().send(con) {
         tracing::warn!("Failed to request the server group list: {e}");
     }
-    if let Err(e) =
-        tsclientlib::messages::c2s::OutChannelGroupListRequestMessage::new().send(con)
-    {
+    if let Err(e) = tsclientlib::messages::c2s::OutChannelGroupListRequestMessage::new().send(con) {
         tracing::warn!("Failed to request the channel group list: {e}");
     }
 
@@ -713,8 +815,7 @@ fn handle_message_event(msg: tsclientlib::InMessage, inner: &Arc<Inner>) -> Resu
             for err in errs.iter() {
                 // error id 0 is `Ok`, no need to report success.
                 if err.id != tsclientlib::TsError::Ok {
-                    let extra =
-                        err.extra_message.as_deref().unwrap_or_default();
+                    let extra = err.extra_message.as_deref().unwrap_or_default();
                     let msg = if extra.is_empty() {
                         format!("Server error: {}", err.id)
                     } else {
@@ -831,8 +932,11 @@ fn build_channel_list_event(state: &data::Connection) -> PreparedEvent {
 /// id so nothing gets lost.
 fn sort_channels_like_server(channels: &mut [OwnedChannel]) {
     // position of every channel id in `channels`
-    let index_of: HashMap<u64, usize> =
-        channels.iter().enumerate().map(|(i, c)| (c.id, i)).collect();
+    let index_of: HashMap<u64, usize> = channels
+        .iter()
+        .enumerate()
+        .map(|(i, c)| (c.id, i))
+        .collect();
 
     // Group children by parent, then order them via the `order` linked list.
     let mut by_parent: HashMap<u64, Vec<u64>> = HashMap::new();
@@ -882,11 +986,21 @@ fn sort_channels_like_server(channels: &mut [OwnedChannel]) {
         .into_values()
         .flat_map(|ids| ids.into_iter().enumerate().map(|(i, id)| (id, i)))
         .collect();
-    channels.sort_by_key(|c| (c.parent_id, rank.get(&c.id).copied().unwrap_or(usize::MAX), c.id));
+    channels.sort_by_key(|c| {
+        (
+            c.parent_id,
+            rank.get(&c.id).copied().unwrap_or(usize::MAX),
+            c.id,
+        )
+    });
 }
 
-fn build_user_list_event(state: &data::Connection) -> PreparedEvent {
-    let users: Vec<OwnedUser> = state.clients.values().map(client_to_user).collect();
+fn build_user_list_event(state: &data::Connection, talking: impl Fn(u64) -> bool) -> PreparedEvent {
+    let users: Vec<OwnedUser> = state
+        .clients
+        .values()
+        .map(|client| client_to_user(client, talking(client.id.0 as u64)))
+        .collect();
     PreparedEvent {
         kind: TsEventKind::UserListUpdated,
         users: Some(users),
@@ -894,7 +1008,7 @@ fn build_user_list_event(state: &data::Connection) -> PreparedEvent {
     }
 }
 
-fn client_to_user(client: &data::Client) -> OwnedUser {
+fn client_to_user(client: &data::Client, talking: bool) -> OwnedUser {
     OwnedUser {
         id: client.id.0 as u64,
         channel_id: client.channel.0,
@@ -903,7 +1017,7 @@ fn client_to_user(client: &data::Client) -> OwnedUser {
         output_muted: client.output_muted,
         // The book stores an away message while the client is away.
         away: client.away_message.is_some(),
-        talking: false, // needs the audio stage, see README
+        talking,
     }
 }
 
@@ -917,10 +1031,38 @@ mod tests {
         // Server view: root(0) -> [c3 (order 1), c2 (order 3), c1 (order 0)]
         // and under parent c3: c4 (order 3).
         let mut channels = vec![
-            OwnedChannel { id: 1, parent_id: 0, order: 0, user_count: 0, has_password: false, name: "first".into() },
-            OwnedChannel { id: 2, parent_id: 0, order: 3, user_count: 0, has_password: false, name: "third".into() },
-            OwnedChannel { id: 3, parent_id: 0, order: 1, user_count: 0, has_password: false, name: "second".into() },
-            OwnedChannel { id: 4, parent_id: 3, order: 3, user_count: 0, has_password: false, name: "child of 3".into() },
+            OwnedChannel {
+                id: 1,
+                parent_id: 0,
+                order: 0,
+                user_count: 0,
+                has_password: false,
+                name: "first".into(),
+            },
+            OwnedChannel {
+                id: 2,
+                parent_id: 0,
+                order: 3,
+                user_count: 0,
+                has_password: false,
+                name: "third".into(),
+            },
+            OwnedChannel {
+                id: 3,
+                parent_id: 0,
+                order: 1,
+                user_count: 0,
+                has_password: false,
+                name: "second".into(),
+            },
+            OwnedChannel {
+                id: 4,
+                parent_id: 3,
+                order: 3,
+                user_count: 0,
+                has_password: false,
+                name: "child of 3".into(),
+            },
         ];
         sort_channels_like_server(&mut channels);
         let ids: Vec<u64> = channels.iter().map(|c| c.id).collect();
@@ -933,9 +1075,30 @@ mod tests {
         // Two channels pointing at each other (cycle), one pointing at a
         // nonexistent channel: everything must still be present afterwards.
         let mut channels = vec![
-            OwnedChannel { id: 5, parent_id: 0, order: 6, user_count: 0, has_password: false, name: "a".into() },
-            OwnedChannel { id: 6, parent_id: 0, order: 5, user_count: 0, has_password: false, name: "b".into() },
-            OwnedChannel { id: 7, parent_id: 0, order: 42, user_count: 0, has_password: false, name: "c".into() },
+            OwnedChannel {
+                id: 5,
+                parent_id: 0,
+                order: 6,
+                user_count: 0,
+                has_password: false,
+                name: "a".into(),
+            },
+            OwnedChannel {
+                id: 6,
+                parent_id: 0,
+                order: 5,
+                user_count: 0,
+                has_password: false,
+                name: "b".into(),
+            },
+            OwnedChannel {
+                id: 7,
+                parent_id: 0,
+                order: 42,
+                user_count: 0,
+                has_password: false,
+                name: "c".into(),
+            },
         ];
         sort_channels_like_server(&mut channels);
         let mut ids: Vec<u64> = channels.iter().map(|c| c.id).collect();
@@ -987,11 +1150,20 @@ mod tests {
 
     #[test]
     fn client_ids_are_extracted_from_property_ids() {
-        assert_eq!(client_id_of(&PropertyId::Client(ClientId(3))), Some(ClientId(3)));
-        assert_eq!(client_id_of(&PropertyId::ClientName(ClientId(42))), Some(ClientId(42)));
+        assert_eq!(
+            client_id_of(&PropertyId::Client(ClientId(3))),
+            Some(ClientId(3))
+        );
+        assert_eq!(
+            client_id_of(&PropertyId::ClientName(ClientId(42))),
+            Some(ClientId(42))
+        );
         // Two-argument variant: the client id comes first.
         assert_eq!(
-            client_id_of(&PropertyId::ClientServerGroup(ClientId(9), tsclientlib::ServerGroupId(2))),
+            client_id_of(&PropertyId::ClientServerGroup(
+                ClientId(9),
+                tsclientlib::ServerGroupId(2)
+            )),
             Some(ClientId(9))
         );
         assert_eq!(client_id_of(&PropertyId::ChannelName(ChannelId(42))), None);
@@ -1003,10 +1175,19 @@ mod tests {
         assert_eq!(scope(&PropertyId::Server), Scope::Server);
         assert_eq!(scope(&PropertyId::ServerName), Scope::Server);
         assert_eq!(scope(&PropertyId::Channel(ChannelId(1))), Scope::Channel);
-        assert_eq!(scope(&PropertyId::ChannelOrder(ChannelId(1))), Scope::Channel);
+        assert_eq!(
+            scope(&PropertyId::ChannelOrder(ChannelId(1))),
+            Scope::Channel
+        );
         assert_eq!(scope(&PropertyId::Client(ClientId(1))), Scope::Client);
-        assert_eq!(scope(&PropertyId::ClientInputMuted(ClientId(1))), Scope::Client);
-        assert_eq!(scope(&PropertyId::ServerGroup(tsclientlib::ServerGroupId(1))), Scope::Other);
+        assert_eq!(
+            scope(&PropertyId::ClientInputMuted(ClientId(1))),
+            Scope::Client
+        );
+        assert_eq!(
+            scope(&PropertyId::ServerGroup(tsclientlib::ServerGroupId(1))),
+            Scope::Other
+        );
         assert_eq!(scope(&PropertyId::Connection), Scope::Other);
     }
 
@@ -1023,12 +1204,22 @@ mod tests {
     fn channellist_request_serializes_with_flags() {
         // A flag is an argument with an empty value; the `=` is dropped.
         let mut cmd = tsclientlib::messages::c2s::OutChannelListRequestMessage::new();
-        for flag in ["-topic", "-flags", "-voice", "-limits", "-icon", "-secondsempty"] {
+        for flag in [
+            "-topic",
+            "-flags",
+            "-voice",
+            "-limits",
+            "-icon",
+            "-secondsempty",
+        ] {
             cmd.write_arg(flag, &"");
         }
         let content = cmd.0.content();
         let text = std::str::from_utf8(content).unwrap();
-        assert_eq!(text, "channellist -topic -flags -voice -limits -icon -secondsempty");
+        assert_eq!(
+            text,
+            "channellist -topic -flags -voice -limits -icon -secondsempty"
+        );
     }
 
     #[test]
@@ -1044,15 +1235,20 @@ mod tests {
             panic!("expected initserver");
         };
         let identity = tsclientlib::Identity::create();
-        let mut book =
-            tsclientlib::data::Connection::new(identity.key().to_pub(), &initserver);
+        let mut book = tsclientlib::data::Connection::new(identity.key().to_pub(), &initserver);
 
         // Feed the channellist answer and the client enter view.
         let msg = tsclientlib::InMessage::new(&header, CHANNELLIST).unwrap();
         let (events, handled) = book.handle_command(&msg).unwrap();
         assert!(handled);
         assert!(
-            events.iter().any(|e| matches!(e, Event::PropertyAdded { id: PropertyId::Channel(_), .. })),
+            events.iter().any(|e| matches!(
+                e,
+                Event::PropertyAdded {
+                    id: PropertyId::Channel(_),
+                    ..
+                }
+            )),
             "channellist must add channels, got {events:?}"
         );
 
@@ -1060,7 +1256,13 @@ mod tests {
         let (events, handled) = book.handle_command(&msg).unwrap();
         assert!(handled);
         assert!(
-            events.iter().any(|e| matches!(e, Event::PropertyAdded { id: PropertyId::Client(_), .. })),
+            events.iter().any(|e| matches!(
+                e,
+                Event::PropertyAdded {
+                    id: PropertyId::Client(_),
+                    ..
+                }
+            )),
             "cliententerview must add a client, got {events:?}"
         );
 
@@ -1079,7 +1281,7 @@ mod tests {
         assert_eq!(ch2.user_count, 1);
 
         // The user list event: one user with the muted input flag set.
-        let ev = build_user_list_event(&book);
+        let ev = build_user_list_event(&book, |_| false);
         let users = ev.users.unwrap();
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].nickname, "Tester");

@@ -97,9 +97,8 @@ Audio & voice:
 | capture gate open (20 ms Opus frame) | `tsclientlib` `C2S` Opus voice packet sent through `Command::SendAudio` |
 | capture gate closed after speaking | empty Opus packet (end of speech) |
 | `SyncStreamItem::Audio` (S2C / S2CWhisper) | pushed into `AudioHandler<ClientId>`, decoded and mixed |
-| playback callback | mixer (48 kHz stereo) → per-user gain/mute → resampler → device format/channels |
-
-Not mapped yet: `talking` (always `false` for now).
+| playback callback | mixer (48 kHz stereo) → per-user gain/mute → ducking → notifications → resampler → device format/channels |
+| remote VAD / own gate state | `TsUser.talking` in `TsEvent_UserUpdated` (drained every 250 ms) and in list rebuilds |
 
 ## tsclientlib API gaps / follow-ups
 
@@ -113,10 +112,14 @@ still change. Things this crate deliberately does not implement yet:
    on every gain change. There is no server-side protocol for this.
 2. **`MicLevel` / `talking`** — `MicLevel` is implemented (25 Hz, 0..1 mapped
    from -50..0 dBFS, emitted regardless of connection state). `talking` is
-   still always `false`; wiring the per-user voice activity flag into
-   `UserUpdated` is left for a later phase.
-3. **DSP UI switches** — the Qt UI's DSP toggles/placeholders have no
-   protocol counterpart in this core yet.
+   now real for remote users (playback RMS VAD) and for the own client
+   (capture gate/PTT/transmit state), reported via `TsEvent_UserUpdated`.
+3. **DSP & notification sounds** — implemented in the core (M4): noise
+   reduction, transient suppression, experimental echo cancellation, playback
+   ducking, and WAV notification sounds with `ts_set_notification_dir` /
+   `ts_play_notification`. Caveat: the echo canceller is a best-effort
+   single-channel NLMS (1024 taps, ~21 ms), not broadcast-grade — use
+   headphones. Notification *which event plays when* remains UI policy.
 4. **Permissions** — only a read-only view of a user's explicit permissions
    (`clientpermlist -permsid`, delivered as `TsEvent_UserPermissions`) is
    implemented; editing permission assignments, channel/group permission
@@ -225,6 +228,89 @@ still change. Things this crate deliberately does not implement yet:
   client for `client_id == 0` and the given client otherwise. New event
   kinds: `TsEvent_UserGroups` (12) and `TsEvent_UserPermissions` (13).
 
+## DSP, talking & notification sounds (M4)
+
+### Per-user talking indicator (no new event kinds)
+
+* **Remote users**: the playback callback uses
+  `AudioHandler::fill_buffer_with_proc`, which hands the per-client decoded
+  slice to our processor before per-user volume is applied. Its RMS is
+  converted to dBFS; a small state machine marks a client talking above
+  `-45 dBFS` and clears it after a `600 ms` hangover (30 × 20 ms mixer pulls)
+  below the threshold. Only state *changes* are appended to a
+  `Mutex<Vec<TalkingChange>>`.
+* **Own client**: the capture path derives the transmit decision per 20 ms
+  frame (gate open, not input-muted, PTT satisfied) and records transitions
+  under the current `inner.own_client` id (skipped while the id is 0). The
+  same flag is an `AtomicBool` used by playback ducking.
+* **Drain**: the connection task's `select!` has a 250 ms interval branch
+  that drains the change queue and dispatches one full `TsEvent_UserUpdated`
+  per known client (including the own client) with `talking` set.
+  `client_to_user` consults `engine.talking_state(id)`, so list rebuilds keep
+  the flag consistent.
+* **Disconnect cleanup**: before dispatching `Disconnected`, every client
+  still marked talking gets a `TsEvent_UserUpdated` with `talking = false`;
+  then the engine's VAD state and mixer queues are reset.
+
+### Capture DSP chain
+
+Processing runs on the mono 48 kHz frame **after** downmix/resampling and
+**before** the meter and gate, so `MicLevel` and the gate reflect what the
+server would hear. Order: **echo cancellation → noise reduction → transient
+suppression**. Defaults: noise reduction ON, transient suppression ON, echo
+cancellation OFF, ducking 0 dB.
+
+* **Noise reduction** (`dsp::NoiseReducer`): soft expander with a slowly
+  adapting noise floor (fast downward, slow upward tracking; initialized from
+  the first frame). Frames within ~4 dB of the floor get up to `-14 dB`,
+  frames ≥12 dB above pass unchanged, with a fast opening (attack) on speech
+  and slow closing (release) to avoid pumping; gain is interpolated across
+  the frame.
+* **Transient suppression** (`dsp::TransientSuppressor`, "抑制键盘声"): detects
+  broadband clicks via first-difference (high-frequency) energy ratio plus
+  crest factor / level jump, then applies an immediate `-10 dB` dip to the
+  frame and releases over ~120 ms.
+* **Echo cancellation** (`dsp::EchoCanceller`, experimental): single-channel
+  NLMS at 48 kHz, 1024 taps (~21 ms), `mu = 0.05`, small leakage, reference
+  ring fed from the post-duck mono 48 kHz playback mix (stereo playback
+  downmixed). Divergence guard resets the coefficients after 8 consecutive
+  frames where residual energy exceeds input energy. Best-effort only, not
+  broadcast-grade: it cannot remove the acoustic path perfectly; recommend
+  headphones (with headphones the mic cannot pick up playback anyway).
+* **Playback ducking** (`dsp::Duck`): while the capture path is transmitting
+  (`transmitting` atomic exposed from the capture gate/PTT state), the
+  output mix is attenuated by `duck_db` (clamped 0..40 dB, 0 = off) with a
+  per-sample smoother that settles in ~100 ms.
+
+### Notification sounds
+
+* `ts_set_notification_dir(core, dir)` stores a folder path (`NULL`/empty
+  disables). Not scanned or validated on set; a missing folder or file is
+  silently ignored (first failure per path logged once at debug).
+* `ts_play_notification(core, event)` takes an event **stem** (e.g.
+  `connected`); sanitization rejects empty names, path separators and `.`/`..`
+  / extensions. It never blocks the caller: a dedicated `tomospeak-notify`
+  worker resolves `<dir>/<event>.wav`, decodes it, converts to stereo 48 kHz
+  f32 once and caches it in a 16-entry LRU keyed by full path, then pushes it
+  to a bounded queue (at most 2 pending/playing; triggering the same event
+  while it is still active restarts/replaces it, otherwise the oldest entry
+  is dropped).
+* **Decoder**: minimal RIFF/WAVE parser; 16-bit PCM (format code 1),
+  mono/stereo, sample rates 8000..96000 Hz. Anything else (8/24-bit, float,
+  other codecs, truncated/malformed chunks) is silently skipped. Conversion
+  reuses the phase-carrying linear resampler (`RateConverter`) and maps mono
+  to dual-mono stereo.
+* **Mixing**: notification samples are mixed additively into the 48 kHz
+  stereo playback mix after voice/ducking and before device rate/channel
+  conversion, clamped to -1..1. Output mute still zeroes the whole output
+  callback (no special case). Works while disconnected; the core stays dumb
+  about which UI event maps to which sound name.
+* **New FFI (M4)**: `ts_set_noise_reduction`,
+  `ts_set_transient_suppression`, `ts_set_echo_cancellation`,
+  `ts_set_playback_duck_db`, `ts_set_notification_dir`,
+  `ts_play_notification` — all NULL-safe; header and static library now have
+  50 matching exported functions.
+
 ## ABI notes after M1 integration
 
 * `ts_self_id(core)` was added to the header after the initial contract: it
@@ -280,9 +366,10 @@ protocol commands through the tracing logger.
 
 ```sh
 cargo build --bin tscli
-./target/debug/tscli --addr host[:port] [--nick xxx] [--password xxx] [--identity-dir dir] [--log-commands]
+./target/debug/tscli --addr host[:port] [--nick xxx] [--password xxx] [--identity-dir dir] [--notify-dir dir] [--log-commands]
 ./target/debug/tscli --audio-probe   # no connection: lists devices, prints MicLevel for ~2 s
 ./target/debug/tscli --identity-dir /tmp/tsid   # no --addr = offline: identity/group commands
+./target/debug/tscli --notify-dir "/path/to/TeamSpeak 3 Client/sound/default"  # test soundpacks
 ```
 
 Every event is printed to stdout, e.g.
@@ -318,6 +405,9 @@ usergroups <id>         print a user's server/channel groups
 setsg <clid> <sgid> <add|del>  add/remove a user's server group
 setcg <clid> <cgid>     set a user's channel group
 perms <clid>            request a user's explicit permissions
+dsp <noise|transient|echo> <on|off>  toggle capture DSP / echo cancellation
+duck <db>               playback ducking while transmitting (0..40 dB)
+notify <event>          play "<event>.wav" from the --notify-dir soundpack
 identities              list identities (works offline)
 mkidentity <name>       create + select an identity (works offline)
 delidentity <name>      delete an identity (works offline)
@@ -342,12 +432,19 @@ itself only uses `tracing` macros.
   format conversions (f32/i16/u16/i32/u32), the phase-preserving linear
   resampler (split callbacks == one callback, down/up-sampling), and an
   offline Opus encode → wire packet → `AudioHandler` decode loopback that
-  must be non-silent (no audio hardware needed).
+  must be non-silent (no audio hardware needed). M4 adds 12 offline tests:
+  noise reduction (noise floor attenuated, speech passes), transient click
+  attenuation, NLMS convergence on a delayed/scaled reference plus the
+  divergence-guard reset, ducking gain math and smoothing, talking VAD
+  transitions/hangover/change-only drain/reset, WAV parsing (mono 44.1k,
+  stereo 48k, wrong bit depth, truncated), event-name sanitization, and
+  notification queue limit/replacement/additive clamping.
 * `tests/cabi/run.sh` — compiles a C program against the real header and the
   built static library: layout static asserts, symbol availability, error
   paths without a connection, local volume/mute return values, device list
-  lifetime/empty-list contract, unknown-device errors, gate/PTT setters and
-  NULL-safety.
+  lifetime/empty-list contract, unknown-device errors, gate/PTT setters, M4
+  DSP setters, and notification sounds (valid handcrafted 16-bit PCM WAV,
+  missing/rejected events, disabled dir) plus NULL-safety.
 * Live smoke test (needs a server, was run successfully against
   `voice.teamspeak.com:9987` — the official public test server):
   `./target/debug/tscli --addr voice.teamspeak.com:9987 --nick tscli-test`.

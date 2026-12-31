@@ -212,6 +212,15 @@ void MockBackend::poke(quint64 clientId) {
     });
 }
 
+void MockBackend::sendPrivateMessage(quint64 clientId, const QString& text) {
+    /* 模拟对方回一句，验证私聊窗口链路 */
+    QTimer::singleShot(600, this, [this, clientId, text] {
+        if (auto* u = findUser(clientId))
+            emit messageReceived(clientId,
+                                 QStringLiteral("收到：「%1」（模拟回复）").arg(text));
+    });
+}
+
 void MockBackend::setUserVolume(quint64 clientId, float db) { m_volumes[clientId] = db; }
 void MockBackend::muteUser(quint64 clientId, bool muted) { m_mutedLocally[clientId] = muted; }
 

@@ -1,5 +1,6 @@
 #include "MainWindow.h"
 #include "ui/Theme.h"
+#include "ui/ChatDialog.h"
 #include "ui/widgets/FlowLayout.h"
 #include "ui/widgets/AvatarChip.h"
 #include "ui/widgets/UserVolumeSlider.h"
@@ -10,6 +11,7 @@
 #include <QCloseEvent>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFileDialog>
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
@@ -240,10 +242,26 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_backend, &TsBackend::userUpdated, this, &MainWindow::rebuildChannels);
     connect(m_backend, &TsBackend::pokeReceived, this, [this](quint64 sender, const QString& text) {
         Q_UNUSED(sender);
+        playSound(QStringLiteral("you_were_poked"));
         toast(text);
+    });
+    /* 私聊：窗口开着就进窗口（ChatDialog 自己连），没开就 toast 预览 */
+    connect(m_backend, &TsBackend::messageReceived, this, [this](quint64 senderId, const QString& text) {
+        if (m_chats.contains(senderId) && m_chats.value(senderId))
+            return;
+        playSound(QStringLiteral("chat_message_inbound"));
+        QString nick = QStringLiteral("用户 %1").arg(senderId);
+        for (const auto& u : m_backend->users())
+            if (u.id == senderId)
+                nick = u.nickname;
+        toast(QStringLiteral("私聊 %1：%2").arg(nick, text.left(40)));
     });
     connect(m_backend, &TsBackend::micLevel, m_gate, &GateSlider::setLevel);
     connect(m_backend, &TsBackend::errorOccurred, this, [this](const QString& t) { toast(t); });
+
+    /* 通知音效：核心创建后立刻设置音效包目录 */
+    if (m_settings.value(QStringLiteral("sounds/enabled"), true).toBool())
+        m_backend->setNotificationDir(m_settings.value(QStringLiteral("sounds/dir")).toString());
 
     rebuildChannels();
     rebuildUsers();
@@ -424,6 +442,8 @@ void MainWindow::onConnected(const QString& serverName) {
     m_serverNameBtn->setVisible(true);
     m_connectBtn->setText(QStringLiteral("断开"));
     rememberConnected(m_addressInput->text().trimmed());
+    /* 连接建立后第一个用户列表只填充集合，不播进/出音效 */
+    m_channelUsersSeeded = false;
     /* 更新历史里的服务器名 */
     const QString addr = m_addressInput->text().trimmed();
     for (auto& e : m_history)
@@ -436,14 +456,18 @@ void MainWindow::onConnected(const QString& serverName) {
                                               ? "true"
                                               : "false");
     repolish(m_serverNameBtn);
+    playSound(QStringLiteral("connected"));
 }
 
 void MainWindow::onConnectFailed(const QString& reason) {
+    playSound(QStringLiteral("error"));
     toast(QStringLiteral("连接失败：%1").arg(reason));
 }
 
 void MainWindow::onDisconnected(const QString& reason) {
-    Q_UNUSED(reason);
+    playSound(reason.contains(QStringLiteral("closed by server"))
+                  ? QStringLiteral("connection_lost")
+                  : QStringLiteral("disconnected"));
     m_serverNameBtn->setVisible(false);
     m_connectBtn->setText(QStringLiteral("连接"));
 }
@@ -508,6 +532,7 @@ QPushButton* MainWindow::makeChannelChip(const TsChannelInfo& c) {
             }
             m_backend->enterChannel(c.id, password);
         }
+        playSound(QStringLiteral("channel_switched"));
         /* 有子频道就展开到第二行 */
         bool hasChildren = false;
         for (const auto& ch : m_backend->channels())
@@ -811,6 +836,21 @@ void MainWindow::rebuildUsers() {
         if (u.channelId == cur)
             m_userListLay->insertWidget(m_userListLay->count() - 1, makeUserRow(u));
     }
+    /* 用户进出当前频道的通知音：按集合差分；连接后首次只填充不播 */
+    QSet<quint64> curIds;
+    for (const auto& u : m_backend->users())
+        if (u.channelId == cur)
+            curIds.insert(u.id);
+    if (m_channelUsersSeeded) {
+        for (quint64 id : curIds)
+            if (!m_lastChannelUsers.contains(id))
+                playSound(QStringLiteral("switched_tocurrentchannel"));
+        for (quint64 id : m_lastChannelUsers)
+            if (!curIds.contains(id))
+                playSound(QStringLiteral("switched_awayfromcurrentchannel"));
+    }
+    m_lastChannelUsers = curIds;
+    m_channelUsersSeeded = true;
     rebuildAvatarRail();
 }
 
@@ -851,7 +891,9 @@ void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
         a->setEnabled(false);
         return a;
     };
-    stub(QStringLiteral("开始文字聊天")); /* 私聊延后 */
+    if (!isSelf)
+        connect(menu.addAction(QStringLiteral("开始文字聊天")), &QAction::triggered, this,
+                [this, u] { openChat(u.id); });
     if (!isSelf)
         connect(menu.addAction(QStringLiteral("戳一下")), &QAction::triggered, this,
                 [this, u] { m_backend->poke(u.id); });
@@ -1050,20 +1092,55 @@ void MainWindow::buildAudioPanel() {
     m_dspDuck = new QCheckBox(QStringLiteral("回声抑制 [闪避]"), this);
     for (auto* c : {m_dspKeyboard, m_dspEchoCancel, m_dspNoise, m_dspDuck})
         c->setObjectName(QStringLiteral("DspCheck"));
-    m_dspKeyboard->setChecked(true);
-    m_dspEchoCancel->setChecked(true);
-    m_dspNoise->setChecked(true);
-    m_dspDuck->setChecked(true);
+    m_dspKeyboard->setChecked(
+        m_settings.value(QStringLiteral("audio/dspTransient"), true).toBool());
+    /* 回声消除为实验性（仅音箱场景需要，建议戴耳机时关闭） */
+    m_dspEchoCancel->setChecked(
+        m_settings.value(QStringLiteral("audio/dspEchoCancel"), false).toBool());
+    m_dspEchoCancel->setToolTip(QStringLiteral("实验性：用音箱时建议开启，戴耳机请关闭"));
+    m_dspNoise->setChecked(
+        m_settings.value(QStringLiteral("audio/dspNoise"), true).toBool());
+    m_dspDuck->setChecked(
+        m_settings.value(QStringLiteral("audio/dspDuck"), true).toBool());
 
     m_duckAmount = new QSlider(Qt::Horizontal, this);
     m_duckAmount->setRange(0, 40);
-    m_duckAmount->setValue(10);
+    m_duckAmount->setValue(m_settings.value(QStringLiteral("audio/duckDb"), 10).toInt());
     m_duckSpin = new QSpinBox(this);
     m_duckSpin->setRange(0, 40);
-    m_duckSpin->setValue(10);
+    m_duckSpin->setValue(m_duckAmount->value());
     m_duckSpin->setSuffix(QStringLiteral(" dB"));
     connect(m_duckAmount, &QSlider::valueChanged, m_duckSpin, &QSpinBox::setValue);
     connect(m_duckSpin, &QSpinBox::valueChanged, m_duckAmount, &QSlider::setValue);
+
+    /* DSP 开关与闪避量实时下发到音频引擎并持久化 */
+    auto pushDsp = [this] {
+        m_backend->setNoiseReduction(m_dspNoise->isChecked());
+        m_backend->setTransientSuppression(m_dspKeyboard->isChecked());
+        m_backend->setEchoCancellation(m_dspEchoCancel->isChecked());
+        m_backend->setDuckDb(m_dspDuck->isChecked() ? float(m_duckSpin->value()) : 0.f);
+    };
+    connect(m_dspNoise, &QCheckBox::toggled, this, [this, pushDsp](bool on) {
+        m_settings.setValue(QStringLiteral("audio/dspNoise"), on);
+        pushDsp();
+    });
+    connect(m_dspKeyboard, &QCheckBox::toggled, this, [this, pushDsp](bool on) {
+        m_settings.setValue(QStringLiteral("audio/dspTransient"), on);
+        pushDsp();
+    });
+    connect(m_dspEchoCancel, &QCheckBox::toggled, this, [this, pushDsp](bool on) {
+        m_settings.setValue(QStringLiteral("audio/dspEchoCancel"), on);
+        pushDsp();
+    });
+    connect(m_dspDuck, &QCheckBox::toggled, this, [this, pushDsp](bool on) {
+        m_settings.setValue(QStringLiteral("audio/dspDuck"), on);
+        pushDsp();
+    });
+    connect(m_duckSpin, &QSpinBox::valueChanged, this, [this, pushDsp](int v) {
+        m_settings.setValue(QStringLiteral("audio/duckDb"), v);
+        pushDsp();
+    });
+    pushDsp();
 
     m_pttBtn = new QPushButton(QStringLiteral("按键说话"), this);
     m_pttBtn->setObjectName(QStringLiteral("PttButton"));
@@ -1111,10 +1188,12 @@ void MainWindow::buildAudioPanel() {
     linkCombos(m_panelOutDev, m_sideOutDev);
 
     connect(m_micToggle, &QPushButton::toggled, this, [this](bool on) {
+        playSound(on ? QStringLiteral("mic_muted") : QStringLiteral("mic_activated"));
         m_micToggle->setIcon(micIcon(on));
         m_backend->setInputMute(on);
     });
     connect(m_spkToggle, &QPushButton::toggled, this, [this](bool on) {
+        playSound(on ? QStringLiteral("sound_muted") : QStringLiteral("sound_resumed"));
         m_spkToggle->setIcon(speakerIcon(on));
         m_backend->setOutputMute(on);
     });
@@ -1147,7 +1226,11 @@ void MainWindow::buildIdentityArea() {
     m_awayCheck = new QCheckBox(QStringLiteral("离开状态"), m_identityPop);
     m_awayCheck->setObjectName(QStringLiteral("DspCheck"));
     connect(m_awayCheck, &QCheckBox::toggled, this,
-            [this](bool on) { m_backend->setAway(on); });
+            [this](bool on) {
+                playSound(on ? QStringLiteral("away_activated")
+                             : QStringLiteral("away_deactivated"));
+                m_backend->setAway(on);
+            });
 
     /* 多身份（M3）：身份决定服务器记住的是谁，切换后重新连接生效 */
     m_identityCombo = new QComboBox(m_identityPop);
@@ -1267,6 +1350,28 @@ void MainWindow::refreshIdentities() {
                                       : QFontMetrics(m_uidLabel->font()).elidedText(
                                             uid, Qt::ElideMiddle, 188));
     m_uidLabel->setToolTip(uid);
+}
+
+/* 私聊（M4）：每个用户一个非模态窗口，复用已打开的 */
+void MainWindow::openChat(quint64 userId) {
+    if (m_chats.contains(userId) && m_chats.value(userId)) {
+        ChatDialog* dlg = m_chats.value(userId).data();
+        dlg->show();
+        dlg->raise();
+        dlg->activateWindow();
+        return;
+    }
+    QString nick = QStringLiteral("用户 %1").arg(userId);
+    for (const auto& u : m_backend->users())
+        if (u.id == userId)
+            nick = u.nickname;
+    auto* dlg = new ChatDialog(m_backend, userId, nick, this);
+    dlg->setAttribute(Qt::WA_DeleteOnClose);
+    dlg->setNotifySound([this](const QString& e) { playSound(e); });
+    connect(dlg, &ChatDialog::closed, this,
+            [this](quint64 id) { m_chats.remove(id); });
+    m_chats.insert(userId, dlg);
+    dlg->show();
 }
 
 /* ---------------- 设置入口：多级菜单 + 详情设置页 ---------------- */
@@ -1406,6 +1511,45 @@ void MainWindow::buildSettingsDialog() {
     });
     genLay->addWidget(autoConn);
     genLay->addWidget(new QLabel(QStringLiteral("默认服务器在地址栏左侧的服务器名按钮中设置。"), m_settingsDialog));
+
+    /* 通知音效（M4）：TeamSpeak 音效包 */
+    genLay->addWidget(new QLabel(QStringLiteral("通知音效（复用 TeamSpeak 音效包的 wav）"), m_settingsDialog));
+    auto* soundRow = new QWidget(m_settingsDialog);
+    auto* soundLay = new QHBoxLayout(soundRow);
+    soundLay->setContentsMargins(0, 0, 0, 0);
+    soundLay->setSpacing(6);
+    auto* soundEn = new QCheckBox(QStringLiteral("启用"), soundRow);
+    soundEn->setObjectName(QStringLiteral("DspCheck"));
+    soundEn->setChecked(m_settings.value(QStringLiteral("sounds/enabled"), true).toBool());
+    auto* soundDirEdit = new QLineEdit(soundRow);
+    soundDirEdit->setPlaceholderText(QStringLiteral("TeamSpeak 音效包路径，如 …\\TeamSpeak 3 Client\\sound\\default"));
+    soundDirEdit->setText(m_settings.value(QStringLiteral("sounds/dir")).toString());
+    auto* browseBtn = new QPushButton(QStringLiteral("…"), soundRow);
+    browseBtn->setFixedWidth(36);
+    connect(browseBtn, &QPushButton::clicked, this, [this, soundDirEdit] {
+        const QString dir = QFileDialog::getExistingDirectory(
+            this, QStringLiteral("选择 TeamSpeak 音效包目录"), soundDirEdit->text());
+        if (!dir.isEmpty())
+            soundDirEdit->setText(dir);
+    });
+    auto* testBtn = new QPushButton(QStringLiteral("试听"), soundRow);
+    auto applySoundDir = [this, soundEn, soundDirEdit] {
+        const QString dir = soundDirEdit->text().trimmed();
+        m_settings.setValue(QStringLiteral("sounds/enabled"), soundEn->isChecked());
+        m_settings.setValue(QStringLiteral("sounds/dir"), dir);
+        m_backend->setNotificationDir(soundEn->isChecked() ? dir : QString());
+    };
+    connect(soundEn, &QCheckBox::toggled, this, applySoundDir);
+    connect(soundDirEdit, &QLineEdit::editingFinished, this, applySoundDir);
+    connect(testBtn, &QPushButton::clicked, this, [this, applySoundDir] {
+        applySoundDir();
+        playSound(QStringLiteral("testsound"));
+    });
+    soundLay->addWidget(soundEn, 0);
+    soundLay->addWidget(soundDirEdit, 1);
+    soundLay->addWidget(browseBtn, 0);
+    soundLay->addWidget(testBtn, 0);
+    genLay->addWidget(soundRow);
     genLay->addStretch(1);
 
     /* 音频 */
@@ -1511,6 +1655,16 @@ void MainWindow::toast(const QString& text) {
     label->move((width() - label->width()) / 2, height() - 72);
     label->show();
     QTimer::singleShot(2600, label, &QWidget::close);
+}
+
+/* 通知音效（M4）：读取开关与音效包目录后交给 backend（core 混音播放） */
+void MainWindow::playSound(const QString& event) {
+    if (!m_settings.value(QStringLiteral("sounds/enabled"), true).toBool())
+        return;
+    const QString dir = m_settings.value(QStringLiteral("sounds/dir")).toString();
+    if (dir.isEmpty())
+        return;
+    m_backend->playNotification(event);
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {

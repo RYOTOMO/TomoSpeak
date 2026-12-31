@@ -12,8 +12,7 @@ use std::sync::Arc;
 use tsclientlib::messages::c2s;
 use tsclientlib::sync::SyncConnection;
 use tsclientlib::{
-    data, ChannelGroupId, ChannelId, ClientId, MessageTarget, OutCommandExt, Reason,
-    ServerGroupId,
+    data, ChannelGroupId, ChannelId, ClientId, MessageTarget, OutCommandExt, Reason, ServerGroupId,
 };
 
 use crate::events::PreparedEvent;
@@ -26,9 +25,18 @@ pub(crate) enum Command {
     OutputMuted(bool),
     Away(bool),
     Nickname(String),
-    ClientDescription { id: u64, description: String },
-    EnterChannel { id: ChannelId, password: Option<String> },
-    CreateChannel { name: String, parent: ChannelId },
+    ClientDescription {
+        id: u64,
+        description: String,
+    },
+    EnterChannel {
+        id: ChannelId,
+        password: Option<String>,
+    },
+    CreateChannel {
+        name: String,
+        parent: ChannelId,
+    },
     EditChannel {
         id: ChannelId,
         name: Option<String>,
@@ -39,16 +47,37 @@ pub(crate) enum Command {
     /// Deprecated per the header (channel/server chat is not used by the UI);
     /// kept functional as a placeholder.
     ChannelMessage(String),
-    PrivateMessage { id: ClientId, text: String },
-    Poke { id: ClientId, message: String },
+    PrivateMessage {
+        id: ClientId,
+        text: String,
+    },
+    Poke {
+        id: ClientId,
+        message: String,
+    },
     /// An encoded opus packet from the audio engine, forwarded via
     /// `con.send_audio` (quietly dropped when the connection is not ready).
     SendAudio(tsproto_packets::packets::OutPacket),
-    KickUser { id: ClientId, reason: String },
-    BanUser { id: ClientId, reason: String },
-    SetUserServerGroup { id: ClientId, group: ServerGroupId, add: bool },
-    SetUserChannelGroup { id: ClientId, group: ChannelGroupId },
-    RequestPermissions { id: ClientId },
+    KickUser {
+        id: ClientId,
+        reason: String,
+    },
+    BanUser {
+        id: ClientId,
+        reason: String,
+    },
+    SetUserServerGroup {
+        id: ClientId,
+        group: ServerGroupId,
+        add: bool,
+    },
+    SetUserChannelGroup {
+        id: ClientId,
+        group: ChannelGroupId,
+    },
+    RequestPermissions {
+        id: ClientId,
+    },
     Disconnect,
 }
 
@@ -93,11 +122,7 @@ pub(crate) fn execute(con: &mut SyncConnection, inner: &Arc<Inner>, cmd: Command
     }
 }
 
-fn execute_inner(
-    con: &mut SyncConnection,
-    inner: &Arc<Inner>,
-    cmd: Command,
-) -> Result<(), String> {
+fn execute_inner(con: &mut SyncConnection, inner: &Arc<Inner>, cmd: Command) -> Result<(), String> {
     match cmd {
         Command::InputMuted(muted) => {
             let mut part = client_update();
@@ -122,7 +147,11 @@ fn execute_inner(
         Command::ClientDescription { id, description } => {
             // The description is changed with `clientedit`, not `clientupdate`.
             // id 0 targets our own client, anything else the given client id.
-            let client_id = if id == 0 { own_client(con)? } else { ClientId(id as u16) };
+            let client_id = if id == 0 {
+                own_client(con)?
+            } else {
+                ClientId(id as u16)
+            };
             let part = c2s::OutClientEditPart {
                 client_id,
                 description: Some(description.into()),
@@ -142,11 +171,18 @@ fn execute_inner(
         Command::CreateChannel { name, parent } => {
             let cmd = {
                 let state = get_state(con)?;
-                state.server.add_channel(data::ChannelOptions::new(&name).parent_id(parent))
+                state
+                    .server
+                    .add_channel(data::ChannelOptions::new(&name).parent_id(parent))
             };
             send(con, cmd)
         }
-        Command::EditChannel { id, name, topic, password } => {
+        Command::EditChannel {
+            id,
+            name,
+            topic,
+            password,
+        } => {
             let mut part = channel_edit(id);
             part.name = name.map(Into::into);
             part.topic = topic.map(Into::into);
@@ -167,7 +203,10 @@ fn execute_inner(
         }
         Command::DeleteChannel(id) => {
             // Never force-delete channels.
-            let part = c2s::OutChannelDeletePart { channel_id: id, force: false };
+            let part = c2s::OutChannelDeletePart {
+                channel_id: id,
+                force: false,
+            };
             send(con, c2s::OutChannelDeleteMessage::new(&mut once(part)))
         }
         Command::ChannelMessage(text) => {
@@ -199,8 +238,11 @@ fn execute_inner(
         }
         Command::BanUser { id, reason } => {
             // No `time` = permanent ban.
-            let part =
-                c2s::OutBanClientPart { client_id: id, time: None, ban_reason: Some(reason.into()) };
+            let part = c2s::OutBanClientPart {
+                client_id: id,
+                time: None,
+                ban_reason: Some(reason.into()),
+            };
             send(con, c2s::OutBanClientMessage::new(&mut once(part)))
         }
         Command::SetUserServerGroup { id, group, add } => {
@@ -210,13 +252,19 @@ fn execute_inner(
                     server_group_id: group,
                     client_db_id: db_id,
                 };
-                send(con, c2s::OutServerGroupAddClientMessage::new(&mut once(part)))
+                send(
+                    con,
+                    c2s::OutServerGroupAddClientMessage::new(&mut once(part)),
+                )
             } else {
                 let part = c2s::OutServerGroupDelClientPart {
                     server_group_id: group,
                     client_db_id: db_id,
                 };
-                send(con, c2s::OutServerGroupDelClientMessage::new(&mut once(part)))
+                send(
+                    con,
+                    c2s::OutServerGroupDelClientMessage::new(&mut once(part)),
+                )
             }
         }
         Command::SetUserChannelGroup { id, group } => {
@@ -233,14 +281,19 @@ fn execute_inner(
                 channel_id,
                 client_db_id: db_id,
             };
-            send(con, c2s::OutSetClientChannelGroupMessage::new(&mut once(part)))
+            send(
+                con,
+                c2s::OutSetClientChannelGroupMessage::new(&mut once(part)),
+            )
         }
         Command::RequestPermissions { id } => {
             let db_id = client_db_id(con, id)?;
             // Record the client id before sending so a fast answer finds it.
             inner.pending_perms.lock().unwrap().insert(db_id, id);
             let mut cmd = c2s::OutClientPermListRequestMessage::new(&mut once(
-                c2s::OutClientPermListRequestPart { client_db_id: db_id },
+                c2s::OutClientPermListRequestPart {
+                    client_db_id: db_id,
+                },
             ));
             cmd.write_arg("-permsid", &"");
             send(con, cmd)

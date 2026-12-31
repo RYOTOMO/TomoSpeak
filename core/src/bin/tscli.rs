@@ -86,10 +86,18 @@ fn print_event(event: &TsEvent) {
         }
         TsEventKind::UserLeft => println!("== UserLeft id={}", event.target_id),
         TsEventKind::MessageReceived => {
-            println!("== MessageReceived from {}: {}", event.target_id, text(event.text))
+            println!(
+                "== MessageReceived from {}: {}",
+                event.target_id,
+                text(event.text)
+            )
         }
         TsEventKind::PokeReceived => {
-            println!("== PokeReceived from {}: {}", event.target_id, text(event.text))
+            println!(
+                "== PokeReceived from {}: {}",
+                event.target_id,
+                text(event.text)
+            )
         }
         TsEventKind::MicLevel => println!("== MicLevel: {}", event.level),
         TsEventKind::Error => println!("== Error: {}", text(event.text)),
@@ -117,7 +125,9 @@ fn event_text<'a>(ptr: *const std::ffi::c_char) -> &'a str {
     if ptr.is_null() {
         ""
     } else {
-        unsafe { std::ffi::CStr::from_ptr(ptr) }.to_str().unwrap_or("<invalid utf8>")
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_str()
+            .unwrap_or("<invalid utf8>")
     }
 }
 
@@ -126,12 +136,14 @@ fn c_string(ptr: *const std::ffi::c_char) -> String {
     if ptr.is_null() {
         "<null>".to_owned()
     } else {
-        unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+        unsafe { std::ffi::CStr::from_ptr(ptr) }
+            .to_string_lossy()
+            .into_owned()
     }
 }
 
 fn help() {
-    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
+    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | dsp <noise|transient|echo> <on|off> | duck <db> | notify <event> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
 }
 
 struct Args {
@@ -144,14 +156,12 @@ struct Args {
     audio_probe: bool,
     /// Override the identity storage directory (temp dirs for tests).
     identity_dir: Option<String>,
+    /// TeamSpeak soundpack folder for `notify <event>`.
+    notify_dir: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
-    let env_nonempty = |key: &str| {
-        std::env::var(key)
-            .ok()
-            .filter(|v| !v.is_empty())
-    };
+    let env_nonempty = |key: &str| std::env::var(key).ok().filter(|v| !v.is_empty());
     let mut args = Args {
         addr: env_nonempty("TOMOSPEAK_TEST_ADDR").unwrap_or_default(),
         nick: env_nonempty("TOMOSPEAK_TEST_NICK").unwrap_or_else(|| "tscli".to_owned()),
@@ -159,6 +169,7 @@ fn parse_args() -> Result<Args, String> {
         log_commands: false,
         audio_probe: false,
         identity_dir: None,
+        notify_dir: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -181,6 +192,9 @@ fn parse_args() -> Result<Args, String> {
             "--identity-dir" => {
                 args.identity_dir = Some(it.next().ok_or("--identity-dir needs a value")?);
             }
+            "--notify-dir" => {
+                args.notify_dir = Some(it.next().ok_or("--notify-dir needs a value")?);
+            }
             "--help" | "-h" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
@@ -197,7 +211,7 @@ fn main() {
             }
             eprintln!(
                 "usage: tscli --addr host[:port] [--nick xxx] [--password xxx] \
-                 [--identity-dir dir] [--log-commands] [--audio-probe]"
+                 [--identity-dir dir] [--notify-dir dir] [--log-commands] [--audio-probe]"
             );
             std::process::exit(if e.is_empty() { 0 } else { 1 });
         }
@@ -231,6 +245,12 @@ fn main() {
             tomospeak_core::ts_identity_set_dir(core, dir.as_ptr());
         }
     }
+    if let Some(dir) = &args.notify_dir {
+        let dir = cstr(dir);
+        unsafe {
+            tomospeak_core::ts_set_notification_dir(core, dir.as_ptr());
+        }
+    }
 
     if !args.addr.is_empty() {
         // `--log-commands` is forwarded to the core via the env knob it reads.
@@ -253,7 +273,9 @@ fn main() {
             let msg = if err.is_null() {
                 "(no message)".to_owned()
             } else {
-                unsafe { std::ffi::CStr::from_ptr(err) }.to_string_lossy().into_owned()
+                unsafe { std::ffi::CStr::from_ptr(err) }
+                    .to_string_lossy()
+                    .into_owned()
             };
             eprintln!("connect failed: {msg}");
             unsafe { tomospeak_core::ts_core_destroy(core) };
@@ -268,7 +290,10 @@ fn main() {
 
     // Read stdin commands on a tokio runtime of our own (the core has its
     // internal runtime for the connection).
-    let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+    let rt = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
     rt.block_on(read_commands(core));
 
     println!("shutting down…");
@@ -307,7 +332,10 @@ unsafe extern "C" fn probe_cb(event: *const TsEvent, userdata: *mut std::ffi::c_
 fn audio_probe() {
     let mut state = ProbeState::default();
     let core = unsafe {
-        tomospeak_core::ts_core_create(probe_cb, &mut state as *mut ProbeState as *mut std::ffi::c_void)
+        tomospeak_core::ts_core_create(
+            probe_cb,
+            &mut state as *mut ProbeState as *mut std::ffi::c_void,
+        )
     };
     if core.is_null() {
         eprintln!("failed to create core");
@@ -318,14 +346,14 @@ fn audio_probe() {
         if ptr.is_null() {
             "<null>".to_owned()
         } else {
-            unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+            unsafe { std::ffi::CStr::from_ptr(ptr) }
+                .to_string_lossy()
+                .into_owned()
         }
     };
 
-    let inputs =
-        list(unsafe { tomospeak_core::ts_audio_input_devices(core) });
-    let outputs =
-        list(unsafe { tomospeak_core::ts_audio_output_devices(core) });
+    let inputs = list(unsafe { tomospeak_core::ts_audio_input_devices(core) });
+    let outputs = list(unsafe { tomospeak_core::ts_audio_output_devices(core) });
     println!("input devices (default first):");
     if inputs.is_empty() {
         println!("  <none>");
@@ -435,9 +463,7 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                     let text = cstr(text);
                     check(
                         core,
-                        unsafe {
-                            tomospeak_core::ts_send_private_message(core, id, text.as_ptr())
-                        },
+                        unsafe { tomospeak_core::ts_send_private_message(core, id, text.as_ptr()) },
                         "pm",
                     );
                 }
@@ -450,7 +476,11 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                 eprintln!("usage: nick <name>");
             } else {
                 let nick = cstr(rest);
-                check(core, unsafe { tomospeak_core::ts_set_nickname(core, nick.as_ptr()) }, "nick");
+                check(
+                    core,
+                    unsafe { tomospeak_core::ts_set_nickname(core, nick.as_ptr()) },
+                    "nick",
+                );
             }
             true
         }
@@ -492,7 +522,11 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
         }
         "delete" => match rest.parse::<u64>() {
             Ok(id) => {
-                check(core, unsafe { tomospeak_core::ts_delete_channel(core, id) }, "delete");
+                check(
+                    core,
+                    unsafe { tomospeak_core::ts_delete_channel(core, id) },
+                    "delete",
+                );
                 true
             }
             Err(_) => {
@@ -522,17 +556,28 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
             let db = it.next().and_then(|s| s.parse::<f32>().ok());
             match (id, db) {
                 (Some(id), Some(db)) => {
-                    check(core, unsafe { tomospeak_core::ts_set_user_volume(core, id, db) }, "volume");
+                    check(
+                        core,
+                        unsafe { tomospeak_core::ts_set_user_volume(core, id, db) },
+                        "volume",
+                    );
                 }
                 _ => eprintln!("usage: volume <client_id> <db>"),
             }
             true
         }
         "muteuser" => {
-            let id = rest.split_whitespace().next().and_then(|s| s.parse::<u64>().ok());
+            let id = rest
+                .split_whitespace()
+                .next()
+                .and_then(|s| s.parse::<u64>().ok());
             match id {
                 Some(id) => {
-                    check(core, unsafe { tomospeak_core::ts_mute_user(core, id, true) }, "muteuser");
+                    check(
+                        core,
+                        unsafe { tomospeak_core::ts_mute_user(core, id, true) },
+                        "muteuser",
+                    );
                 }
                 None => eprintln!("usage: muteuser <client_id>"),
             }
@@ -570,8 +615,7 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
         }
         "usergroups" => match rest.parse::<u64>() {
             Ok(id) => {
-                let sg =
-                    c_string(unsafe { tomospeak_core::ts_user_server_groups(core, id) });
+                let sg = c_string(unsafe { tomospeak_core::ts_user_server_groups(core, id) });
                 let cg = c_string(unsafe { tomospeak_core::ts_user_channel_group(core, id) });
                 println!("server groups of {id}:");
                 for line in sg.lines() {
@@ -599,9 +643,7 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                 (Some(clid), Some(sgid), Some(add), None) => {
                     check(
                         core,
-                        unsafe {
-                            tomospeak_core::ts_set_user_server_group(core, clid, sgid, add)
-                        },
+                        unsafe { tomospeak_core::ts_set_user_server_group(core, clid, sgid, add) },
                         "setsg",
                     );
                 }
@@ -649,16 +691,53 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                     check(
                         core,
                         unsafe {
-                            tomospeak_core::ts_set_client_description(
-                                core,
-                                clid,
-                                text.as_ptr(),
-                            )
+                            tomospeak_core::ts_set_client_description(core, clid, text.as_ptr())
                         },
                         "desc",
                     );
                 }
                 None => eprintln!("usage: desc <client_id> <text>"),
+            }
+            true
+        }
+        "dsp" => {
+            let mut it = rest.split_whitespace();
+            let kind = it.next();
+            let mode = it.next();
+            let enabled = match mode {
+                Some("on") => Some(true),
+                Some("off") => Some(false),
+                _ => None,
+            };
+            match (kind, enabled, it.next()) {
+                (Some("noise"), Some(on), None) => {
+                    unsafe { tomospeak_core::ts_set_noise_reduction(core, on) };
+                }
+                (Some("transient"), Some(on), None) => {
+                    unsafe { tomospeak_core::ts_set_transient_suppression(core, on) };
+                }
+                (Some("echo"), Some(on), None) => {
+                    unsafe { tomospeak_core::ts_set_echo_cancellation(core, on) };
+                }
+                _ => eprintln!("usage: dsp <noise|transient|echo> <on|off>"),
+            }
+            true
+        }
+        "duck" => {
+            match rest.parse::<f32>() {
+                Ok(db) if (0.0..=40.0).contains(&db) => {
+                    unsafe { tomospeak_core::ts_set_playback_duck_db(core, db) };
+                }
+                _ => eprintln!("usage: duck <db>  (0..40, 0 = off)"),
+            }
+            true
+        }
+        "notify" => {
+            if rest.is_empty() {
+                eprintln!("usage: notify <event>  (event without .wav extension)");
+            } else {
+                let event = cstr(rest);
+                unsafe { tomospeak_core::ts_play_notification(core, event.as_ptr()) };
             }
             true
         }
@@ -715,8 +794,7 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                 eprintln!("usage: uid <name>");
             } else {
                 let name = cstr(rest);
-                let uid =
-                    c_string(unsafe { tomospeak_core::ts_identity_uid(core, name.as_ptr()) });
+                let uid = c_string(unsafe { tomospeak_core::ts_identity_uid(core, name.as_ptr()) });
                 println!("{rest}: {uid}");
             }
             true
@@ -736,7 +814,9 @@ fn check(core: *mut tomospeak_core::TsCore, res: i32, what: &str) {
         let msg = if err.is_null() {
             "(no message)".to_owned()
         } else {
-            unsafe { std::ffi::CStr::from_ptr(err) }.to_string_lossy().into_owned()
+            unsafe { std::ffi::CStr::from_ptr(err) }
+                .to_string_lossy()
+                .into_owned()
         };
         eprintln!("{what} failed (code {res}): {msg}");
     }

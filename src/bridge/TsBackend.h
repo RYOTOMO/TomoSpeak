@@ -81,6 +81,16 @@ public:
     virtual void createIdentity(const QString& name) = 0;
     virtual void deleteIdentity(const QString& name) = 0;
 
+    /* DSP 处理开关（M4）；duckDb = 我方说话时对方声音衰减 dB（0 = 关） */
+    virtual void setNoiseReduction(bool enabled) = 0;
+    virtual void setTransientSuppression(bool enabled) = 0;
+    virtual void setEchoCancellation(bool enabled) = 0;
+    virtual void setDuckDb(float db) = 0;
+
+    /* 通知音效（M4）：TeamSpeak 音效包目录（空 = 关闭）与事件播放 */
+    virtual void setNotificationDir(const QString& dir) = 0;
+    virtual void playNotification(const QString& event) = 0;
+
 public slots:
     virtual void enterChannel(quint64 channelId, const QString& password = QString()) = 0;
     /* NOTE: 频道文字聊天已弃用；此方法仅保留接口占位，UI 不应调用。 */
@@ -88,6 +98,7 @@ public slots:
     /* 修改客户端简介；clientId 0 = 自己 */
     virtual void setClientDescription(quint64 clientId, const QString& text) = 0;
     virtual void poke(quint64 clientId) = 0;
+    virtual void sendPrivateMessage(quint64 clientId, const QString& text) = 0;
     virtual void setUserVolume(quint64 clientId, float db) = 0;
     virtual void muteUser(quint64 clientId, bool muted) = 0;
     virtual void kickUser(quint64 clientId, const QString& reason) = 0;

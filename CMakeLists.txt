@@ -17,6 +17,7 @@ add_executable(tomospeak
     src/ui/Theme.cpp
     src/ui/MainWindow.h
     src/ui/MainWindow.cpp
+    src/ui/ChatDialog.cpp
     src/bridge/TsBackend.h
     src/bridge/MockBackend.h
     src/bridge/MockBackend.cpp
