@@ -21,7 +21,8 @@
 - `opengl32sw.dll` 约 20 MB，只是无 GPU/RDP 场景的软件渲染兜底。
 - 当前脚本未带 `--compiler-runtime`，依赖机器已装 VC++ 2015-2022 运行库。
 - 仓库无顶层 `LICENSE`；`dist/`、构建目录均已 gitignore；当前分支 `master`，尚未配置 GitHub remote。
-- 程序会把身份库写到 `%LOCALAPPDATA%\tomospeak\identities.json`，同时在**当前工作目录**生成一份 `.tomospeak\`（core 初始化时序问题），打包前必须清理。
+- 程序会把身份库写到 `%LOCALAPPDATA%\tomospeak\tomospeak\identities.json`，同时在**当前工作目录**生成一份 `.tomospeak\`（core 初始化时序问题），打包前必须清理。
+- 身份（UID）按机器生成、不进安装包：对方首次启动时 AppConfig 目录没有身份文件，core 会新建一套密钥。**绝不能把自己的 `identities.json` 打包出去**，否则所有用户共用同一个 UID。
 
 ## 3. 分发形态对比
 
@@ -203,6 +204,7 @@ SHA256: 见附件 `SHA256SUMS.txt`
 - [ ] 从 `master` 构建：确认 `git log --all -- assets/sounds` 为空，ZIP 内无音效、无 `.tomospeak`、无 `*.pdb`
 - [ ] 若要发「有声版」：从 `with-sounds` 分支构建，且音效只含自制合成音
 - [ ] ZIP 内含 `licenses`（Qt LGPLv3、Inter OFL、Adwaita/LGPL 说明、Rust 依赖清单）
+- [ ] **别打包自己的身份**：`%LOCALAPPDATA%\tomospeak\tomospeak\identities.json` 与程序目录的 `.tomospeak\` 都不进 ZIP——否则所有人共用一个 UID；对方首次运行会自动生成新身份
 - [ ] 干净机器冒烟：启动 → 连接 → 进频道 → 说话 → 私聊 → 切主题 → 退出
 - [ ] `SHA256SUMS.txt` 已上传并与附件一致
 - [ ] Release 说明写清「未签名 / 无音效 / 便携版」三点

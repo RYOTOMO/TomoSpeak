@@ -154,7 +154,7 @@ TOMOSPEAK_BACKEND=mock ./build/tomospeak    # 假数据，无需服务器
 | 内容 | 位置 |
 |---|---|
 | UI 配置（主题、窗口几何、服务器历史/密码、音量、音效目录） | Windows 注册表 `HKCU\Software\tomospeak\tomospeak`；Linux `~/.config/tomospeak/tomospeak.conf` |
-| 身份库（UID/密钥/计数） | Qt `AppConfigLocation`：Windows `%LOCALAPPDATA%\tomospeak\identities.json`；Linux `~/.config/tomospeak/identities.json`（0600） |
+| 身份库（UID/密钥/计数） | Qt `AppConfigLocation`：Windows `%LOCALAPPDATA%\tomospeak\tomospeak\identities.json`；Linux `~/.config/tomospeak/identities.json`（0600） |
 | 音效 | 内置目录为 exe 旁 `assets/sounds`（仅 `with-sounds` 分支存在），可在设置里指向任意音效目录，如本地 TS3 音效包 |
 
 已知小问题：core 在 `ts_core_create` 时会先按默认目录（当前工作目录下的 `.tomospeak\`）初始化身份库，之后才切到 Qt 配置目录，因此便携目录里可能出现多余的 `.tomospeak\`。打包/分发时需清理，修法见 [for-developer.md](for-developer.md)。
