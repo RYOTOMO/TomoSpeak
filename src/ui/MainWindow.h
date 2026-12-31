@@ -168,6 +168,7 @@ private:
     QLabel* m_uidLabel = nullptr;
     QSet<quint64> m_mutedUsers;
     QHash<quint64, float> m_userVolumes;
+    bool m_suppressPresenceSounds = false;
 
     /* Toast 气泡（复用同一个控件，自动换行并随窗口缩放重新定位） */
     QLabel* m_toast = nullptr;

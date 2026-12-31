@@ -562,7 +562,7 @@ void MainWindow::onConnected(const QString& serverName) {
     refreshConnectButton();
     m_serverNameBtn->setText(serverName);
     m_serverNameBtn->setVisible(true);
-    m_connectBtn->setText(QStringLiteral("断开"));
+    m_suppressPresenceSounds = false;
     rememberConnected(m_addressInput->text().trimmed());
     /* 连接建立后第一个用户列表只填充集合，不播进/出音效 */
     m_channelUsersSeeded = false;
@@ -593,6 +593,9 @@ void MainWindow::onDisconnected(const QString& reason) {
                   : QStringLiteral("disconnected"));
     m_serverNameBtn->setVisible(false);
     refreshConnectButton();
+    /* 断开期间不播进/出频道音效，只保留 connection_lost/disconnected */
+    m_suppressPresenceSounds = true;
+    m_channelUsersSeeded = false;
     /* 断开后清空瞬态状态：私语目标、私聊窗口、频道展开、进出频道通知差分 */
     clearWhisperTargets();
     const QList<QPointer<ChatDialog>> chats = m_chats.values();
@@ -1034,7 +1037,7 @@ void MainWindow::rebuildUsers() {
     for (const auto& u : m_backend->users())
         if (u.channelId == cur)
             curIds.insert(u.id);
-    if (m_channelUsersSeeded && m_backend->isConnected()) {
+    if (m_channelUsersSeeded && m_backend->isConnected() && !m_suppressPresenceSounds) {
         /* TS3 音效包没有裸的 switched_* 文件，用 neutral_ 前缀版本 */
         for (quint64 id : curIds)
             if (!m_lastChannelUsers.contains(id))
@@ -1664,7 +1667,6 @@ void MainWindow::buildIdentityArea() {
     m_awayBtn->setFixedSize(36, 36);
     m_awayBtn->setCursor(Qt::PointingHandCursor);
     m_awayBtn->setToolTip(QStringLiteral("离开状态"));
-    connect(m_awayBtn, &QPushButton::clicked, m_awayCheck, &QCheckBox::setChecked);
     m_contactsBtn = new QPushButton(this);
     m_contactsBtn->setObjectName(QStringLiteral("CircleToggle"));
     m_contactsBtn->setFixedSize(36, 36);
@@ -1689,6 +1691,8 @@ void MainWindow::buildIdentityArea() {
 
     m_awayCheck = new QCheckBox(QStringLiteral("离开状态"), m_identityPop);
     m_awayCheck->setObjectName(QStringLiteral("DspCheck"));
+    /* m_awayBtn 在本函数更早处创建，这里两者都已存在才能连接 */
+    connect(m_awayBtn, &QPushButton::clicked, m_awayCheck, &QCheckBox::setChecked);
     connect(m_awayCheck, &QCheckBox::toggled, this,
             [this](bool on) {
                 playSound(on ? QStringLiteral("away_activated")
