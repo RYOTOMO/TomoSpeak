@@ -79,7 +79,7 @@ powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
 - **M2（已完成）**：真实音频——cpal 采集/播放（优先 PulseAudio，失败回退 ALSA/默认设备）、格式与采样率自动转换（44.1/48 kHz、f32/i16/u16、声道映射）、Opus 编解码、音量门（阈值 dBFS，实时 MicLevel 25 Hz）、按住 F8 按键说话（应用窗口聚焦内有效）、他用户本地音量/静音生效；DSP 开关仍为界面占位。详见 `core/README.md` 的 Audio (M2) 章节。
 - **M3（已完成）**：频道管理（编辑名称/主题/密码、删除、创建频道/子频道、带密码频道进入）、用户组/权限（服务器组/频道组列表与指派、用户显式权限查看）、多身份管理（身份生成/选择/删除，持久化于 `~/.config/tomospeak/identities.json`（0600），UID 跨连接一致，hash-cash 计数器断线回写）；踢人/封禁/修改简介/本地静音接入右键菜单。
 - **M4（已完成）**：私聊（每用户独立窗口、未开窗 toast 预览）；talking 指示（远端 -45 dBFS VAD + 600ms hangover、自己发射状态，经 `UserUpdated` 推送，头像高亮）；DSP 实装（噪声底软扩展器、键盘瞬态抑制默认开，NLMS 回声消除实验性默认关，说话时播放闪避 0-40 dB）；通知音效（复用 TeamSpeak 音效包 wav，core 内解码/重采样/混音，设置页可配置音效包路径与通知音量，映射连接/私聊/poke/切频道/静音/进出频道等事件）。详见 `core/README.md` M4 章节。
-- **M5（已完成）**：私语/定向语音（用户/频道多选目标，`ts_set_whisper_targets` C ABI，发送端 `C2SWhisper` 包构建，入站 `S2CWhisper` → `TsUser.whispering` 状态，断开自动清除）；UI 私语目标选择器（音频面板按钮、用户/频道右键快捷私语、目标计数徽标、入站「私语」徽标与头像虚线环）、私聊窗口重做（头部在线/私语状态、气泡消息 + 时间戳、对方离开/回归提示）、toast 自动换行跟随窗口、右键菜单/设置页假项清理、闪避默认关闭等一批 UI 打磨。详见 `core/README.md` Whisper (M5) 章节。
+- **M5（已完成）**：私语/定向语音（用户/频道多选目标，`ts_set_whisper_targets` C ABI，发送端 `C2SWhisper` 包构建，入站 `S2CWhisper` → `TsUser.whispering` 状态，断开自动清除）；UI 私语目标选择器（音频面板按钮、用户/频道右键快捷私语、目标计数徽标、入站「私语」徽标与头像虚线环）、私聊窗口重做（头部在线/私语状态、气泡消息 + 时间戳、对方离开/回归提示）、toast 自动换行跟随窗口、右键菜单/设置页假项清理、闪避默认关闭等一批 UI 打磨；本地联系人（昵称收藏 + 在线状态显示）；窗口几何记忆。详见 `core/README.md` Whisper (M5) 章节。
 - **下一步**：M6（file transfer / ban 列表 / 全局快捷键等，待规划）。
 
 ## 架构约定

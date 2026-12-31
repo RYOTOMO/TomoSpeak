@@ -86,6 +86,8 @@ private:
     void positionToast();
     void applyThemeChoice(const QString& themeName);
     void refreshMuteIcons();
+    void refreshConnectButton();
+    void showContactsDialog();
 
     /* --- 私语（M5） --- */
     void showWhisperDialog();
@@ -155,6 +157,8 @@ private:
 
     /* 身份 */
     QPushButton* m_identityBtn = nullptr;
+    QPushButton* m_awayBtn = nullptr;
+    QPushButton* m_contactsBtn = nullptr;
     QDialog* m_identityPop = nullptr;
     QLineEdit* m_nickEdit = nullptr;
     QCheckBox* m_awayCheck = nullptr;

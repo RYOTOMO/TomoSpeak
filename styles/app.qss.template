@@ -527,8 +527,7 @@ QPushButton:disabled {
 
 /* 右下角身份按钮（圆形 36px） */
 
-#IdentityButton {
-    min-width: 36px;
+#IdentityButton {    min-width: 36px;
     max-width: 36px;
     min-height: 36px;
     max-height: 36px;
@@ -556,6 +555,48 @@ QPushButton:disabled {
 
 #IdentityButton:disabled {
     background-color: @surface0@;
+    color: @overlay0@;
+}
+
+/* 圆形小按钮：离开状态 / 联系人（身份按钮左侧） */
+
+#CircleToggle {
+    min-width: 36px;
+    max-width: 36px;
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0;
+    border: none;
+    border-radius: 18px;
+    background-color: @surface0@;
+    color: @text@;
+}
+
+#CircleToggle:hover {
+    background-color: @surface1@;
+}
+
+#CircleToggle:pressed {
+    background-color: @surface2@;
+}
+
+#CircleToggle:checked {
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+#CircleToggle:checked:hover {
+    border: none;
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+#CircleToggle:focus {
+    border: 2px solid @accent@;
+}
+
+#CircleToggle:disabled {
+    background-color: @mantle@;
     color: @overlay0@;
 }
 

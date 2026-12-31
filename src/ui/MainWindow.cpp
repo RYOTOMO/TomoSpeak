@@ -259,6 +259,8 @@ MainWindow::MainWindow(QWidget* parent)
 
     auto* bottomRow = new QHBoxLayout;
     bottomRow->addStretch(1);
+    bottomRow->addWidget(m_awayBtn);
+    bottomRow->addWidget(m_contactsBtn);
     bottomRow->addWidget(m_identityBtn);
     rightLay->addLayout(bottomRow);
 
@@ -477,7 +479,24 @@ void MainWindow::buildTopBar() {
     m_connectBtn = new QPushButton(QStringLiteral("连接"), this);
     m_connectBtn->setObjectName(QStringLiteral("ConnectButton"));
     m_connectBtn->setProperty("variant", "primary");
+    m_connectBtn->setIconSize(QSize(22, 22));
+    refreshConnectButton();
     connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
+}
+
+/* 连接/断开按钮：文字随状态切换，图标用 Adwaita 的勾/叉（assets/icons/） */
+void MainWindow::refreshConnectButton() {
+    if (!m_connectBtn)
+        return;
+    const bool connected = m_backend && m_backend->isConnected();
+    m_connectBtn->setText(connected ? QStringLiteral("断开") : QStringLiteral("连接"));
+    const QString theme = Theme::instance().current() == QStringLiteral("dark")
+                              ? QStringLiteral("dark")
+                              : QStringLiteral("light");
+    const QIcon icon = assetIcon(connected
+                                     ? QStringLiteral("connect-x-%1.png").arg(theme)
+                                     : QStringLiteral("connect-check-%1.png").arg(theme));
+    m_connectBtn->setIcon(icon);
 }
 
 void MainWindow::onConnectClicked() {
@@ -525,6 +544,7 @@ void MainWindow::showHistoryPopup() {
 }
 
 void MainWindow::onConnected(const QString& serverName) {
+    refreshConnectButton();
     m_serverNameBtn->setText(serverName);
     m_serverNameBtn->setVisible(true);
     m_connectBtn->setText(QStringLiteral("断开"));
@@ -547,6 +567,7 @@ void MainWindow::onConnected(const QString& serverName) {
 }
 
 void MainWindow::onConnectFailed(const QString& reason) {
+    refreshConnectButton();
     playSound(QStringLiteral("error"));
     toast(QStringLiteral("连接失败：%1").arg(reason));
 }
@@ -556,7 +577,7 @@ void MainWindow::onDisconnected(const QString& reason) {
                   ? QStringLiteral("connection_lost")
                   : QStringLiteral("disconnected"));
     m_serverNameBtn->setVisible(false);
-    m_connectBtn->setText(QStringLiteral("连接"));
+    refreshConnectButton();
     /* 断开后清空瞬态状态：私语目标、私聊窗口、频道展开、进出频道通知差分 */
     clearWhisperTargets();
     const QList<QPointer<ChatDialog>> chats = m_chats.values();
@@ -1008,6 +1029,19 @@ void MainWindow::rebuildUsers() {
     }
     m_lastChannelUsers = curIds;
     m_channelUsersSeeded = true;
+    /* 离开状态按钮与自身用户属性保持一致（服务器/他端修改时同步） */
+    const quint64 self = m_backend->selfId();
+    for (const auto& u : m_backend->users()) {
+        if (u.id == self) {
+            if (m_awayCheck->isChecked() != u.away) {
+                QSignalBlocker blk(m_awayCheck);
+                m_awayCheck->setChecked(u.away);
+            }
+            if (m_awayBtn->isChecked() != u.away)
+                m_awayBtn->setChecked(u.away);
+            break;
+        }
+    }
     rebuildAvatarRail();
 }
 
@@ -1060,6 +1094,16 @@ void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u,
             QLineEdit::Normal, QString(), &ok);
         if (ok)
             m_backend->setClientDescription(u.id, text);
+    });
+    connect(menu.addAction(QStringLiteral("加入联系人")), &QAction::triggered, this, [this, u] {
+        QStringList names = m_settings.value(QStringLiteral("contacts/names")).toStringList();
+        if (!names.contains(u.nickname)) {
+            names << u.nickname;
+            m_settings.setValue(QStringLiteral("contacts/names"), names);
+            toast(QStringLiteral("已把 %1 加入联系人").arg(u.nickname));
+        } else {
+            toast(QStringLiteral("%1 已在联系人中").arg(u.nickname));
+        }
     });
     menu.addSeparator();
     /* 私语目标快捷操作（M5） */
@@ -1597,6 +1641,21 @@ void MainWindow::buildIdentityArea() {
     m_identityBtn->setCursor(Qt::PointingHandCursor);
     connect(m_identityBtn, &QPushButton::clicked, this, &MainWindow::showIdentityPopover);
 
+    /* 离开状态 + 联系人（本地收藏）：与身份按钮并排的圆形小按钮 */
+    m_awayBtn = new QPushButton(this);
+    m_awayBtn->setObjectName(QStringLiteral("CircleToggle"));
+    m_awayBtn->setCheckable(true);
+    m_awayBtn->setFixedSize(36, 36);
+    m_awayBtn->setCursor(Qt::PointingHandCursor);
+    m_awayBtn->setToolTip(QStringLiteral("离开状态"));
+    connect(m_awayBtn, &QPushButton::clicked, m_awayCheck, &QCheckBox::setChecked);
+    m_contactsBtn = new QPushButton(this);
+    m_contactsBtn->setObjectName(QStringLiteral("CircleToggle"));
+    m_contactsBtn->setFixedSize(36, 36);
+    m_contactsBtn->setCursor(Qt::PointingHandCursor);
+    m_contactsBtn->setToolTip(QStringLiteral("联系人（本地收藏，按昵称显示在线状态）"));
+    connect(m_contactsBtn, &QPushButton::clicked, this, &MainWindow::showContactsDialog);
+
     m_identityPop = new QDialog(this, Qt::Popup | Qt::FramelessWindowHint);
     m_identityPop->setObjectName(QStringLiteral("IdentityPopover"));
     m_identityPop->setAttribute(Qt::WA_StyledBackground, true);
@@ -1618,6 +1677,7 @@ void MainWindow::buildIdentityArea() {
             [this](bool on) {
                 playSound(on ? QStringLiteral("away_activated")
                              : QStringLiteral("away_deactivated"));
+                m_awayBtn->setChecked(on);
                 m_backend->setAway(on);
             });
 
@@ -1708,6 +1768,7 @@ void MainWindow::buildIdentityArea() {
     };
     connect(m_nickEdit, &QLineEdit::textChanged, this, syncIdentity);
     connect(m_nickEdit, &QLineEdit::editingFinished, this, syncIdentity);
+    refreshMuteIcons();
 }
 
 void MainWindow::showIdentityPopover() {
@@ -1737,6 +1798,95 @@ void MainWindow::refreshMuteIcons() {
                                     ? QStringLiteral("speaker-%1-muted-checked.png").arg(theme)
                                     : QStringLiteral("speaker-%1.png").arg(theme));
     m_spkToggle->setIcon(spk.isNull() ? speakerIcon(spkMuted, spkMuted) : spk);
+    if (m_awayBtn) {
+        const QIcon away = assetIcon(m_awayBtn->isChecked()
+                                         ? QStringLiteral("away-%1-checked.png").arg(theme)
+                                         : QStringLiteral("away-%1.png").arg(theme));
+        if (!away.isNull())
+            m_awayBtn->setIcon(away);
+    }
+    if (m_contactsBtn) {
+        const QIcon book = assetIcon(QStringLiteral("contacts-%1.png").arg(theme));
+        if (!book.isNull())
+            m_contactsBtn->setIcon(book);
+    }
+}
+
+/* 联系人（本地收藏）：按昵称记忆，显示在线状态 */
+void MainWindow::showContactsDialog() {
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("WhisperDialog"));
+    dlg.setAttribute(Qt::WA_StyledBackground, true);
+    dlg.setWindowTitle(QStringLiteral("联系人"));
+    dlg.setMinimumSize(340, 420);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+    lay->addWidget(new QLabel(QStringLiteral("按昵称收藏；打开时显示当前在线状态。"), &dlg));
+    auto* list = new QListWidget(&dlg);
+    list->setObjectName(QStringLiteral("WhisperList"));
+    lay->addWidget(list, 1);
+
+    auto reload = [this, list] {
+        list->clear();
+        const QStringList names = m_settings.value(QStringLiteral("contacts/names")).toStringList();
+        for (const QString& name : names) {
+            bool online = false;
+            for (const auto& u : m_backend->users())
+                if (u.nickname == name) {
+                    online = true;
+                    break;
+                }
+            auto* item = new QListWidgetItem(
+                QStringLiteral("%1 · %2").arg(name, online ? QStringLiteral("在线")
+                                                           : QStringLiteral("离线")),
+                list);
+            item->setData(Qt::UserRole, name);
+        }
+    };
+    reload();
+
+    auto* btnRow = new QWidget(&dlg);
+    auto* btnRowLay = new QHBoxLayout(btnRow);
+    btnRowLay->setContentsMargins(0, 0, 0, 0);
+    btnRowLay->setSpacing(8);
+    auto* addBtn = new QPushButton(QStringLiteral("添加"), btnRow);
+    auto* removeBtn = new QPushButton(QStringLiteral("移除"), btnRow);
+    auto* closeBtn = new QPushButton(QStringLiteral("关闭"), btnRow);
+    closeBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    btnRowLay->addWidget(addBtn);
+    btnRowLay->addWidget(removeBtn);
+    btnRowLay->addStretch(1);
+    btnRowLay->addWidget(closeBtn);
+    lay->addWidget(btnRow);
+
+    auto saveNames = [this](const QStringList& names) {
+        m_settings.setValue(QStringLiteral("contacts/names"), names);
+    };
+    connect(addBtn, &QPushButton::clicked, &dlg, [this, &dlg, reload, saveNames] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(&dlg, QStringLiteral("添加联系人"),
+                                                   QStringLiteral("昵称："), QLineEdit::Normal,
+                                                   QString(), &ok);
+        if (!ok || name.trimmed().isEmpty())
+            return;
+        QStringList names = m_settings.value(QStringLiteral("contacts/names")).toStringList();
+        if (!names.contains(name.trimmed()))
+            names << name.trimmed();
+        saveNames(names);
+        reload();
+    });
+    connect(removeBtn, &QPushButton::clicked, &dlg, [this, list, reload, saveNames] {
+        auto* item = list->currentItem();
+        if (!item)
+            return;
+        QStringList names = m_settings.value(QStringLiteral("contacts/names")).toStringList();
+        names.removeAll(item->data(Qt::UserRole).toString());
+        saveNames(names);
+        reload();
+    });
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+
+    dlg.exec();
 }
 
 /* 统一的主题切换入口：设置菜单 / 设置页 / 身份弹层共用，保证按钮文案同步 */
@@ -1748,6 +1898,7 @@ void MainWindow::applyThemeChoice(const QString& themeName) {
         m_themeBtn->setText(themeName == QStringLiteral("light") ? QStringLiteral("切换深色")
                                                                  : QStringLiteral("切换浅色"));
     refreshMuteIcons();
+    refreshConnectButton();
 }
 
 void MainWindow::refreshIdentities() {    if (!m_identityCombo)
