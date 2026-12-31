@@ -35,21 +35,37 @@ add_executable(tomospeak
 
 if(TOMOSPEAK_WITH_CORE)
     find_program(CARGO_EXECUTABLE cargo REQUIRED)
-    add_custom_target(core_build
-        COMMAND ${CARGO_EXECUTABLE} build --release
-        WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/core
-        COMMENT "cargo build --release (tomospeak_core)"
-        VERBATIM
-    )
+    if(WIN32)
+        # 独立 cargo 缓存目录，避免与 WSL/Linux 构建互相作废
+        add_custom_target(core_build
+            COMMAND ${CMAKE_COMMAND} -E env
+                    "CARGO_TARGET_DIR=${CMAKE_CURRENT_SOURCE_DIR}/core/target-windows"
+                    ${CARGO_EXECUTABLE} build --release
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/core
+            COMMENT "cargo build --release (tomospeak_core, target-windows)"
+            VERBATIM
+        )
+    else()
+        add_custom_target(core_build
+            COMMAND ${CARGO_EXECUTABLE} build --release
+            WORKING_DIRECTORY ${CMAKE_CURRENT_SOURCE_DIR}/core
+            COMMENT "cargo build --release (tomospeak_core)"
+            VERBATIM
+        )
+    endif()
     add_library(tomospeak_core STATIC IMPORTED GLOBAL)
     # Windows MSVC: rustc names the staticlib "tomospeak_core.lib"; elsewhere
-    # it is "libtomospeak_core.a"
+    # it is "libtomospeak_core.a". Windows builds use their own cargo target
+    # dir (target-windows) so WSL/Linux and Windows builds never clobber each
+    # other's caches when sharing one checkout.
     if(WIN32)
+        set(TOMOSPEAK_CORE_TARGET_DIR core/target-windows)
         set(TOMOSPEAK_CORE_LIB
-            ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/tomospeak_core.lib)
+            ${CMAKE_CURRENT_SOURCE_DIR}/${TOMOSPEAK_CORE_TARGET_DIR}/release/tomospeak_core.lib)
     else()
+        set(TOMOSPEAK_CORE_TARGET_DIR core/target)
         set(TOMOSPEAK_CORE_LIB
-            ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a)
+            ${CMAKE_CURRENT_SOURCE_DIR}/${TOMOSPEAK_CORE_TARGET_DIR}/release/libtomospeak_core.a)
     endif()
     set_target_properties(tomospeak_core PROPERTIES
         IMPORTED_LOCATION ${TOMOSPEAK_CORE_LIB}

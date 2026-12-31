@@ -66,7 +66,10 @@ $QtKitRoot = (Resolve-Path (Join-Path $QtBin "..")).Path
 Write-Host "Qt: $QtKitRoot"
 
 # ---- 1) Rust core (Opus is built statically from bundled sources) ----
-Write-Host "==> cargo build --release (core)"
+# Use a separate cargo target dir so Windows builds never invalidate the
+# WSL/Linux build cache of this (drive-mounted) checkout.
+$env:CARGO_TARGET_DIR = Join-Path $RepoRoot "core\target-windows"
+Write-Host "==> cargo build --release (core -> $env:CARGO_TARGET_DIR)"
 cargo build --release --manifest-path (Join-Path $RepoRoot "core\Cargo.toml")
 if ($LASTEXITCODE -ne 0) { throw "cargo build failed" }
 
