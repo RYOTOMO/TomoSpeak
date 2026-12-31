@@ -41,8 +41,10 @@ if ($missing.Count -gt 0) {
 
 # ---- Detect Qt (MSVC kit) ----
 if (-not $QtBin) {
-    foreach ($ver in (Get-ChildItem "C:\Qt" -Directory -ErrorAction SilentlyContinue |
-            Sort-Object { [version]($_.Name -replace '[^\d.]', '') } -Descending)) {
+    $qtVersions = Get-ChildItem "C:\Qt" -Directory -ErrorAction SilentlyContinue |
+        Where-Object { $_.Name -match '^\d+(\.\d+)*$' } |
+        Sort-Object { [version]$_.Name } -Descending
+    foreach ($ver in $qtVersions) {
         foreach ($kit in @("msvc2022_64", "msvc2019_64")) {
             $p = Join-Path $ver.FullName (Join-Path $kit "bin")
             if (Test-Path (Join-Path $p "windeployqt.exe")) { $QtBin = $p; break }
