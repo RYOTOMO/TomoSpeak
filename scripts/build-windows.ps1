@@ -21,6 +21,10 @@ $ErrorActionPreference = "Stop"
 $RepoRoot = Split-Path -Parent $PSScriptRoot
 Set-Location $RepoRoot
 
+# Opus bundled in audiopus_sys is old: allow building with CMake >= 4
+# (removed compatibility with cmake_minimum_required < 3.5)
+$env:CMAKE_POLICY_VERSION_MINIMUM = "3.5"
+
 # ---- Check required commands (report ALL missing ones at once) ----
 $missing = @()
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
