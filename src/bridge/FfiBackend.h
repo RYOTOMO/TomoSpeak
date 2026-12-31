@@ -40,6 +40,8 @@ public:
     void setNotificationDir(const QString& dir) override;
     void playNotification(const QString& event) override;
     void setNotificationVolume(float volume) override;
+    void setWhisperTargets(const QList<quint64>& clientIds,
+                           const QList<quint64>& channelIds) override;
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }

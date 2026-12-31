@@ -5,6 +5,7 @@
  * tests/cabi/run.sh (see README.md).
  */
 #include <assert.h>
+#include <stddef.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -29,6 +30,7 @@ int main(void)
     /* Layout checks: these static asserts run at compile time. */
     static_assert(sizeof(TsChannel) == 40, "TsChannel layout changed");
     static_assert(sizeof(TsUser) == 32, "TsUser layout changed");
+    static_assert(offsetof(TsUser, whispering) == 28, "TsUser.whispering offset changed");
     static_assert(sizeof(TsEvent) == 64, "TsEvent layout changed");
     static_assert(sizeof(TsEventKind) == sizeof(int), "TsEventKind must be an int");
 
@@ -168,6 +170,35 @@ int main(void)
     ts_set_playback_duck_db(core, 999.0f);   /* clamped */
     ts_set_playback_duck_db(core, 0.0f);
 
+    /* M5 whisper targets: validation happens synchronously; valid lists are
+     * accepted even while disconnected (stored for the next transmission). */
+    {
+        uint64_t clients[] = {1, 2, 2};
+        uint64_t channels[] = {2, 3};
+        uint64_t too_many[260];
+        for (size_t i = 0; i < 260; i++) {
+            too_many[i] = i + 1;
+        }
+        assert(ts_set_whisper_targets(core, clients, 3, channels, 2) == 0);
+        assert(ts_set_whisper_targets(core, clients, 1, NULL, 0) == 0);
+        assert(ts_set_whisper_targets(core, NULL, 0, channels, 1) == 0);
+        assert(ts_set_whisper_targets(core, NULL, 0, NULL, 0) == 0); /* clear */
+        assert(ts_set_whisper_targets(core, NULL, 1, NULL, 0) != 0);
+        assert(ts_last_error(core) != NULL);
+        assert(ts_set_whisper_targets(core, NULL, 0, NULL, 1) != 0);
+        assert(ts_set_whisper_targets(core, too_many, 256, NULL, 0) != 0);
+        assert(ts_set_whisper_targets(core, NULL, 0, too_many, 256) != 0);
+        assert(ts_last_error(core) != NULL);
+        uint64_t bad_client[] = {0};
+        uint64_t bad_client_big[] = {70000};
+        uint64_t bad_channel[] = {0};
+        assert(ts_set_whisper_targets(core, bad_client, 1, NULL, 0) != 0);
+        assert(ts_set_whisper_targets(core, bad_client_big, 1, NULL, 0) != 0);
+        assert(ts_set_whisper_targets(core, NULL, 0, bad_channel, 1) != 0);
+        assert(ts_last_error(core) != NULL);
+        assert(ts_set_whisper_targets(core, NULL, 0, NULL, 0) == 0);
+    }
+
     /* M4 notifications: write a tiny handcrafted 16-bit PCM mono 8 kHz WAV
      * ("ping.wav") into the temp folder, point the engine at it and trigger
      * valid, missing and rejected events. None of these may crash or block. */
@@ -219,6 +250,8 @@ int main(void)
     ts_set_transient_suppression(NULL, true);
     ts_set_echo_cancellation(NULL, true);
     ts_set_playback_duck_db(NULL, 10.0f);
+    assert(ts_set_whisper_targets(NULL, NULL, 0, NULL, 0) != 0);
+    assert(ts_set_whisper_targets(NULL, NULL, 1, NULL, 0) != 0);
     assert(ts_set_notification_dir(NULL, tmp_dir) != 0);
     assert(ts_set_notification_dir(NULL, NULL) != 0);
     ts_play_notification(NULL, "ping");

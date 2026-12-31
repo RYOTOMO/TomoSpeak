@@ -1465,3 +1465,236 @@ QScrollArea > QWidget > QWidget {
     font-size: 13px;
     font-weight: 500;
 }
+
+/* ---------- 通用对话框 ---------- */
+
+QDialog {
+    background-color: @base@;
+    color: @text@;
+}
+
+/* 主按钮（对话框内的“应用/发送/确定”等） */
+
+#PrimaryButton {
+    min-height: 36px;
+    max-height: 36px;
+    padding: 0 16px;
+    border: none;
+    border-radius: 10px;
+    background-color: @accent@;
+    color: @base@;
+    font-size: 13px;
+    font-weight: 600;
+}
+
+#PrimaryButton:hover {
+    background-color: @accent-hover@;
+}
+
+#PrimaryButton:pressed {
+    background-color: @accent-active@;
+    padding-top: 1px;
+}
+
+#PrimaryButton:disabled {
+    background-color: @surface0@;
+    color: @overlay0@;
+}
+
+/* ---------- 私语（M5） ---------- */
+
+#WhisperButton {
+    min-height: 40px;
+    max-height: 40px;
+    padding: 0 16px;
+    border: 1px solid @border@;
+    border-radius: 12px;
+    background-color: @surface0@;
+    color: @text@;
+    font-size: 14px;
+    font-weight: 600;
+}
+
+#WhisperButton:hover {
+    border: 1px solid @border-hover@;
+    background-color: @surface1@;
+}
+
+#WhisperButton:pressed {
+    border: 1px solid @border-hover@;
+    background-color: @surface2@;
+    padding-top: 1px;
+}
+
+/* active="true"：已有私语目标，accent-soft 底 + accent 描边提醒 */
+#WhisperButton[active="true"] {
+    border: 1px solid @accent@;
+    background-color: @accent-soft@;
+    color: @accent@;
+}
+
+#WhisperButton[active="true"]:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-soft@;
+    color: @accent-hover@;
+}
+
+#WhisperButton[active="true"]:pressed {
+    border: 1px solid @accent-active@;
+    background-color: @accent-soft@;
+    color: @accent-active@;
+    padding-top: 1px;
+}
+
+#WhisperButton:focus {
+    border: 2px solid @accent@;
+}
+
+#WhisperBadge {
+    background-color: @accent-soft@;
+    color: @accent@;
+    border: none;
+    border-radius: 6px;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-weight: 700;
+}
+
+#DuckLabel {
+    color: @subtext0@;
+    font-size: 12px;
+}
+
+#WhisperHint {
+    color: @subtext0@;
+    font-size: 12px;
+}
+
+#WhisperColumnTitle {
+    color: @subtext1@;
+    font-size: 12px;
+    font-weight: 700;
+}
+
+#WhisperList {
+    background-color: @mantle@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    padding: 6px;
+}
+
+#WhisperList::item {
+    min-height: 30px;
+    padding: 0 6px;
+    border-radius: 6px;
+}
+
+/* 列表内复选框（服务器组/私语目标等的可勾选条目） */
+QAbstractItemView::indicator {
+    width: 14px;
+    height: 14px;
+    border: 1px solid @surface1@;
+    border-radius: 6px;
+    background-color: @base@;
+}
+
+QAbstractItemView::indicator:hover {
+    border: 1px solid @accent@;
+    background-color: @accent-soft@;
+}
+
+QAbstractItemView::indicator:checked {
+    border: 1px solid @accent@;
+    background-color: @accent@;
+}
+
+QAbstractItemView::indicator:checked:hover {
+    border: 1px solid @accent-hover@;
+    background-color: @accent-hover@;
+}
+
+/* ---------- 设置页提示行 ---------- */
+
+#HotkeyRow {
+    background-color: @mantle@;
+    border: 1px solid @border@;
+    border-radius: 10px;
+    padding: 10px 12px;
+    color: @text@;
+}
+
+#SettingsHint {
+    color: @overlay1@;
+    font-size: 12px;
+}
+
+/* ---------- 私聊窗口 ---------- */
+
+#ChatHeader {
+    background-color: @mantle@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+}
+
+#ChatHeaderName {
+    background-color: transparent;
+    color: @text@;
+    font-size: 15px;
+    font-weight: 700;
+}
+
+#ChatStatus {
+    background-color: transparent;
+    color: @subtext0@;
+    font-size: 12px;
+}
+
+#ChatStatus[online="true"] {
+    color: @success@;
+}
+
+#ChatHistory {
+    background-color: @mantle@;
+    border: none;
+    border-radius: 12px;
+    padding: 6px;
+}
+
+#ChatBubbleMine {
+    background-color: @accent@;
+    color: @base@;
+    border: none;
+    border-radius: 12px;
+    padding: 6px 10px;
+    font-size: 13px;
+}
+
+#ChatBubbleThem {
+    background-color: @surface0@;
+    color: @text@;
+    border: none;
+    border-radius: 12px;
+    padding: 6px 10px;
+    font-size: 13px;
+}
+
+#ChatTime {
+    background-color: transparent;
+    color: @overlay0@;
+    font-size: 11px;
+    padding: 0 4px;
+}
+
+#ChatSystem {
+    background-color: transparent;
+    color: @overlay1@;
+    font-size: 12px;
+}
+
+/* ---------- 历史弹层 ---------- */
+
+#HistoryPopup {
+    background-color: @base@;
+    border: 1px solid @border@;
+    border-radius: 12px;
+}

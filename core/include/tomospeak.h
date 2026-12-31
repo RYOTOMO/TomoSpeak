@@ -61,6 +61,7 @@ typedef struct TsUser {
     bool output_muted;       /* their speakers                    */
     bool away;
     bool talking;            /* speaking right now                */
+    bool whispering;         /* speaking via whisper right now    */
 } TsUser;
 
 typedef struct TsEvent {
@@ -203,6 +204,17 @@ void ts_set_echo_cancellation(TsCore* core, bool enabled);
 /* Attenuate incoming playback by this many dB while we transmit
  * (0 = off, clamped to 0..40). */
 void ts_set_playback_duck_db(TsCore* core, float db);
+
+/* Whisper / targeted voice (M5) ------------------------------------------*/
+/* Restrict outgoing voice to the given clients and the members of the given
+ * channels. Lists are copied; the caller may free them after return. Passing
+ * NULL/0 for both clears whisper mode (normal channel voice). Each count is
+ * limited to 255; client ids must be non-zero and fit in 16 bits. Returns 0 on success,
+ * non-zero + ts_last_error() on invalid input. Targets are cleared
+ * automatically when the connection ends. NULL core is safe (returns -1). */
+int ts_set_whisper_targets(TsCore* core,
+                           const uint64_t* client_ids, uint32_t client_count,
+                           const uint64_t* channel_ids, uint32_t channel_count);
 
 /* Notification sounds (M4) -----------------------------------------------*/
 /* Play short notification sounds (TeamSpeak soundpack .wav files).

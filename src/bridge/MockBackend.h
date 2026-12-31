@@ -36,6 +36,8 @@ public:
     void setNotificationDir(const QString& dir) override { m_notifyDir = dir; }
     void playNotification(const QString& event) override { Q_UNUSED(event); }
     void setNotificationVolume(float volume) override { m_notifyVolume = volume; }
+    void setWhisperTargets(const QList<quint64>& clientIds,
+                           const QList<quint64>& channelIds) override;
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }
@@ -59,6 +61,8 @@ public:
     void setClientDescription(quint64 clientId, const QString& text) override;
     void poke(quint64 clientId) override;
     void sendPrivateMessage(quint64 clientId, const QString& text) override;
+    /* 仅用于 UI 测试：模拟对方发来一条私聊消息 */
+    void simulateIncomingMessage(quint64 clientId, const QString& text);
     void setUserVolume(quint64 clientId, float db) override;
     void muteUser(quint64 clientId, bool muted) override;
     void kickUser(quint64 clientId, const QString& reason) override;
@@ -113,4 +117,6 @@ private:
     float m_duckDb = 0.f;
     QString m_notifyDir;
     float m_notifyVolume = 1.f;
+    QList<quint64> m_whisperClients;
+    QList<quint64> m_whisperChannels;
 };

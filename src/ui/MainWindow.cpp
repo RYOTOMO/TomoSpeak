@@ -26,10 +26,13 @@
 #include <QPolygon>
 #include <QPushButton>
 #include <QRadioButton>
+#include <QResizeEvent>
+#include <QScrollBar>
 #include <QStackedWidget>
 #include <QStyle>
 #include <QTimer>
 #include <QVBoxLayout>
+#include <algorithm>
 #include <cmath>
 #include <functional>
 
@@ -210,13 +213,22 @@ MainWindow::MainWindow(QWidget* parent)
 
     auto* duckRow = new QHBoxLayout;
     duckRow->setSpacing(8);
-    duckRow->addWidget(new QLabel(QStringLiteral("降噪后放置量"), audioPanel));
+    auto* duckLabel = new QLabel(QStringLiteral("我说话时降低其他用户音量"), audioPanel);
+    duckLabel->setObjectName(QStringLiteral("DuckLabel"));
+    duckRow->addWidget(duckLabel);
     duckRow->addWidget(m_duckAmount, 1);
     duckRow->addWidget(m_duckSpin);
     audioLay->addLayout(duckRow);
 
     auto* pttRow = new QHBoxLayout;
+    pttRow->setSpacing(10);
     pttRow->addWidget(m_pttBtn);
+    m_whisperBtn = new QPushButton(QStringLiteral("私语…"), audioPanel);
+    m_whisperBtn->setObjectName(QStringLiteral("WhisperButton"));
+    m_whisperBtn->setCursor(Qt::PointingHandCursor);
+    m_whisperBtn->setToolTip(QStringLiteral("选择私语目标（定向语音）"));
+    connect(m_whisperBtn, &QPushButton::clicked, this, &MainWindow::showWhisperDialog);
+    pttRow->addWidget(m_whisperBtn);
     pttRow->addStretch(1);
     audioLay->addLayout(pttRow);
     audioLay->addStretch(1);
@@ -258,6 +270,18 @@ MainWindow::MainWindow(QWidget* parent)
     });
     connect(m_backend, &TsBackend::micLevel, m_gate, &GateSlider::setLevel);
     connect(m_backend, &TsBackend::errorOccurred, this, [this](const QString& t) { toast(t); });
+    connect(m_backend, &TsBackend::userListUpdated, this, [this] {
+        pruneWhisperTargets();
+        updateWhisperUi();
+    });
+    connect(m_backend, &TsBackend::userUpdated, this, [this] {
+        pruneWhisperTargets();
+        updateWhisperUi();
+    });
+    connect(m_backend, &TsBackend::channelListUpdated, this, [this] {
+        pruneWhisperTargets();
+        updateWhisperUi();
+    });
 
     /* 通知音效：核心创建后立刻设置音效包目录与音量 */
     if (m_settings.value(QStringLiteral("sounds/enabled"), true).toBool())
@@ -270,6 +294,36 @@ MainWindow::MainWindow(QWidget* parent)
     m_sideStack->setCurrentIndex(1); /* 默认展开态显示用户列表 */
     if (QCoreApplication::arguments().contains(QStringLiteral("--collapsed")))
         toggleSidebar();
+
+    /* 开发辅助：TOMOSPEAK_DEV_SHOW=whisper|chat|settings 启动后直接打开对应
+     * 弹窗，用于离屏截图检查（不影响正常使用）。 */
+    const QString devShow = qEnvironmentVariable("TOMOSPEAK_DEV_SHOW");
+    if (!devShow.isEmpty()) {
+        QTimer::singleShot(600, this, [this, devShow] {
+            if (devShow == QStringLiteral("whisper")) {
+                showWhisperDialog();
+            } else if (devShow == QStringLiteral("settings")) {
+                buildSettingsDialog();
+                m_settingsDialog->show();
+            } else if (devShow == QStringLiteral("chat")) {
+                const auto& users = m_backend->users();
+                const quint64 self = m_backend->selfId();
+                for (const auto& u : users) {
+                    if (u.id != self) {
+                        openChat(u.id);
+                        /* Mock 后端注入一条示例消息，验证气泡布局 */
+                        if (auto* mock = qobject_cast<MockBackend*>(m_backend))
+                            QTimer::singleShot(100, mock, [mock, u] {
+                                mock->simulateIncomingMessage(
+                                    u.id, QStringLiteral("这是一条用于检查气泡换行样式的示例消息，"
+                                                         "稍微长一点看看自动换行效果。"));
+                            });
+                        break;
+                    }
+                }
+            }
+        });
+    }
 
     /* 联调用：环境变量直连（不经过地址输入框，不写入历史或设置） */
     const QString envAddr = qEnvironmentVariable("TOMOSPEAK_AUTOCONNECT_ADDR");
@@ -472,6 +526,17 @@ void MainWindow::onDisconnected(const QString& reason) {
                   : QStringLiteral("disconnected"));
     m_serverNameBtn->setVisible(false);
     m_connectBtn->setText(QStringLiteral("连接"));
+    /* 断开后清空瞬态状态：私语目标、私聊窗口、频道展开、进出频道通知差分 */
+    clearWhisperTargets();
+    const QList<QPointer<ChatDialog>> chats = m_chats.values();
+    for (const auto& dlg : chats)
+        if (dlg)
+            dlg->close();
+    m_chats.clear();
+    m_lastChannelUsers.clear();
+    m_channelUsersSeeded = false;
+    m_expandedChannel = 0;
+    rebuildChannels();
 }
 
 /* ---------------- 频道区 ---------------- */
@@ -545,7 +610,9 @@ QPushButton* MainWindow::makeChannelChip(const TsChannelInfo& c) {
     });
     chip->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(chip, &QPushButton::customContextMenuRequested, chip,
-            [this, c, chip](const QPoint& pos) { showChannelContextMenu(chip, c); });
+            [this, c, chip](const QPoint& pos) {
+                showChannelContextMenu(chip, c, chip->mapToGlobal(pos));
+            });
     return chip;
 }
 
@@ -566,32 +633,30 @@ void MainWindow::rebuildChannels() {
     if (m_expandedChannel) {
         int children = 0;
         QString parentName;
+        bool parentExists = false;
         for (const auto& c : chans) {
             if (c.parentId == m_expandedChannel) {
                 m_channelRowLayouts[1]->addWidget(makeChannelChip(c));
                 children++;
             }
-            if (c.id == m_expandedChannel)
+            if (c.id == m_expandedChannel) {
+                parentExists = true;
                 parentName = c.name;
+            }
         }
-        m_childBreadcrumb->setVisible(children > 0);
+        if (!parentExists)
+            m_expandedChannel = 0; /* 展开的频道已被删除 */
+        m_childBreadcrumb->setVisible(children > 0 && parentExists);
         m_childBreadcrumb->setText(QStringLiteral("%1 › 子频道").arg(parentName));
     } else {
         m_childBreadcrumb->setVisible(false);
     }
 }
 
-void MainWindow::showChannelContextMenu(QWidget* parent, const TsChannelInfo& c) {
+void MainWindow::showChannelContextMenu(QWidget* parent, const TsChannelInfo& c,
+                                        const QPoint& globalPos) {
     QMenu menu(this);
     menu.setObjectName(QStringLiteral("TsMenu"));
-    auto stub = [&menu](const QString& text) {
-        auto* a = menu.addAction(text);
-        a->setEnabled(false);
-        return a;
-    };
-    stub(QStringLiteral("打开文件浏览器"));
-    stub(QStringLiteral("设置 3D 音效"));
-    menu.addSeparator();
     connect(menu.addAction(QStringLiteral("编辑频道")), &QAction::triggered, this,
             [this, c] { showEditChannelDialog(c); });
     connect(menu.addAction(QStringLiteral("删除频道")), &QAction::triggered, this, [this, c] {
@@ -619,7 +684,23 @@ void MainWindow::showChannelContextMenu(QWidget* parent, const TsChannelInfo& c)
         if (ok && !name.trimmed().isEmpty())
             m_backend->createChannel(name.trimmed(), 0);
     });
-    menu.exec(parent->mapToGlobal(parent->rect().center()));
+    menu.addSeparator();
+    /* 私语此频道（M5）：勾选即加入/移出私语目标 */
+    auto* whisperAct = menu.addAction(QStringLiteral("私语此频道"));
+    whisperAct->setCheckable(true);
+    whisperAct->setChecked(m_whisperChannels.contains(c.id));
+    connect(whisperAct, &QAction::toggled, this, [this, c](bool on) {
+        if (on)
+            m_whisperChannels.insert(c.id);
+        else
+            m_whisperChannels.remove(c.id);
+        applyWhisperTargets();
+    });
+    if (!m_whisperClients.isEmpty() || !m_whisperChannels.isEmpty()) {
+        connect(menu.addAction(QStringLiteral("清除私语目标")), &QAction::triggered, this,
+                [this] { clearWhisperTargets(); });
+    }
+    menu.exec(globalPos);
 }
 
 void MainWindow::showEditChannelDialog(const TsChannelInfo& c) {
@@ -725,7 +806,7 @@ void MainWindow::buildSidebar() {
     m_userListScroll->setFrameShape(QFrame::NoFrame);
     m_userListInner = new QWidget;
     m_userListLay = new QVBoxLayout(m_userListInner);
-    m_userListLay->setContentsMargins(0, 0, 0, 0);
+    m_userListLay->setContentsMargins(0, 0, 6, 0); /* 右侧留出滚动条与“戳”按钮空间 */
     m_userListLay->setSpacing(4);
     m_userListLay->addStretch(1);
     m_userListScroll->setWidget(m_userListInner);
@@ -795,6 +876,7 @@ QWidget* MainWindow::makeUserRow(const TsUserInfo& u) {
     auto* avatar = new AvatarChip(row);
     avatar->setNickname(u.nickname);
     avatar->setTalking(u.talking);
+    avatar->setWhispering(u.whispering);
     top->addWidget(avatar);
 
     auto* nick = new QLabel(u.nickname, row);
@@ -802,6 +884,13 @@ QWidget* MainWindow::makeUserRow(const TsUserInfo& u) {
     if (u.away)
         nick->setText(nick->text() + QStringLiteral("  (离开)"));
     top->addWidget(nick, 1);
+
+    if (u.whispering) {
+        auto* badge = new QLabel(QStringLiteral("私语"), row);
+        badge->setObjectName(QStringLiteral("WhisperBadge"));
+        badge->setToolTip(QStringLiteral("正在向你发送私语（定向语音）"));
+        top->addWidget(badge);
+    }
 
     auto* pokeBtn = new QPushButton(QStringLiteral("戳"), row);
     pokeBtn->setObjectName(QStringLiteral("PokeButton"));
@@ -815,17 +904,26 @@ QWidget* MainWindow::makeUserRow(const TsUserInfo& u) {
 
     auto* vol = new UserVolumeSlider(row);
     vol->setUserId(u.id);
-    connect(vol, &UserVolumeSlider::volumeChanged, this,
-            [this](quint64 id, float db) { m_backend->setUserVolume(id, db); });
+    /* 重建行时恢复此前设置过的音量，避免被打断的调整 */
+    vol->setValueDb(m_userVolumes.value(u.id, 0.f));
+    connect(vol, &UserVolumeSlider::volumeChanged, this, [this](quint64 id, float db) {
+        m_userVolumes.insert(id, db);
+        m_backend->setUserVolume(id, db);
+    });
     lay->addWidget(vol);
 
     row->setContextMenuPolicy(Qt::CustomContextMenu);
     connect(row, &QWidget::customContextMenuRequested, row,
-            [this, u, row](const QPoint& pos) { showUserContextMenu(row, u); });
+            [this, u, row](const QPoint& pos) {
+                showUserContextMenu(row, u, row->mapToGlobal(pos));
+            });
     return row;
 }
 
 void MainWindow::rebuildUsers() {
+    /* 保留滚动位置，重建用户列表不打断浏览 */
+    QScrollBar* userBar = m_userListScroll ? m_userListScroll->verticalScrollBar() : nullptr;
+    const int savedScroll = userBar ? userBar->value() : 0;
     /* 展开页 */
     while (QLayoutItem* it = m_userListLay->takeAt(0)) {
         if (QWidget* w = it->widget())
@@ -838,12 +936,15 @@ void MainWindow::rebuildUsers() {
         if (u.channelId == cur)
             m_userListLay->insertWidget(m_userListLay->count() - 1, makeUserRow(u));
     }
-    /* 用户进出当前频道的通知音：按集合差分；连接后首次只填充不播 */
+    if (userBar)
+        userBar->setValue(savedScroll);
+    /* 用户进出当前频道的通知音：按集合差分；连接后首次只填充不播，
+     * 断开状态（列表被清空）不播声音 */
     QSet<quint64> curIds;
     for (const auto& u : m_backend->users())
         if (u.channelId == cur)
             curIds.insert(u.id);
-    if (m_channelUsersSeeded) {
+    if (m_channelUsersSeeded && m_backend->isConnected()) {
         for (quint64 id : curIds)
             if (!m_lastChannelUsers.contains(id))
                 playSound(QStringLiteral("switched_tocurrentchannel"));
@@ -857,6 +958,8 @@ void MainWindow::rebuildUsers() {
 }
 
 void MainWindow::rebuildAvatarRail() {
+    QScrollBar* railBar = m_avatarRailScroll ? m_avatarRailScroll->verticalScrollBar() : nullptr;
+    const int savedScroll = railBar ? railBar->value() : 0;
     while (QLayoutItem* it = m_avatarRailLay->takeAt(0)) {
         if (QWidget* w = it->widget())
             w->deleteLater();
@@ -870,49 +973,58 @@ void MainWindow::rebuildAvatarRail() {
         auto* chip = new AvatarChip(m_avatarRailInner);
         chip->setNickname(u.nickname);
         chip->setTalking(u.talking);
+        chip->setWhispering(u.whispering);
         chip->setContextMenuPolicy(Qt::CustomContextMenu);
-        connect(chip, &QWidget::customContextMenuRequested, chip,
-                [this, u](const QPoint& pos) {
-                    /* 折叠态右键菜单直接给完整菜单 */
-                    QWidget* origin = qobject_cast<QWidget*>(sender());
-                    if (origin)
-                        showUserContextMenu(origin, u);
-                });
+        connect(chip, &QWidget::customContextMenuRequested, chip, [this, u, chip](const QPoint& pos) {
+            /* 折叠态右键菜单同样给完整菜单，出现在鼠标处 */
+            showUserContextMenu(chip, u, chip->mapToGlobal(pos));
+        });
         m_avatarRailLay->insertWidget(m_avatarRailLay->count() - 1, chip, 0, Qt::AlignHCenter);
     }
+    if (railBar)
+        railBar->setValue(savedScroll);
 }
 
-void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
+void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u,
+                                     const QPoint& globalPos) {
     const quint64 selfId = m_backend->selfId();
     const bool isSelf = (u.id == selfId);
 
     QMenu menu(this);
     menu.setObjectName(QStringLiteral("TsMenu"));
-    auto stub = [&menu](const QString& text) {
-        auto* a = menu.addAction(text);
-        a->setEnabled(false);
-        return a;
-    };
     if (!isSelf)
         connect(menu.addAction(QStringLiteral("开始文字聊天")), &QAction::triggered, this,
                 [this, u] { openChat(u.id); });
     if (!isSelf)
         connect(menu.addAction(QStringLiteral("戳一下")), &QAction::triggered, this,
                 [this, u] { m_backend->poke(u.id); });
-    stub(QStringLiteral("调整音量")); /* 已外置到行内滑条 */
-    connect(menu.addAction(QStringLiteral("修改简介")), &QAction::triggered, this, [this, u] {
+    connect(menu.addAction(QStringLiteral("设置简介")), &QAction::triggered, this, [this, u] {
         bool ok = false;
         const QString text = QInputDialog::getText(
-            this, QStringLiteral("修改简介"),
-            QStringLiteral("%1 的简介（服务器可见）：").arg(u.nickname), QLineEdit::Normal,
-            QString(), &ok);
+            this, QStringLiteral("设置简介"),
+            QStringLiteral("%1 的简介（服务器可见，保存后覆盖原内容）：").arg(u.nickname),
+            QLineEdit::Normal, QString(), &ok);
         if (ok)
             m_backend->setClientDescription(u.id, text);
     });
-    stub(QStringLiteral("优先发言人"));
     menu.addSeparator();
-    stub(QStringLiteral("加为好友"));
-    stub(QStringLiteral("加入屏蔽列表"));
+    /* 私语目标快捷操作（M5） */
+    if (!isSelf) {
+        auto* whisperAct = menu.addAction(QStringLiteral("私语此用户"));
+        whisperAct->setCheckable(true);
+        whisperAct->setChecked(m_whisperClients.contains(u.id));
+        connect(whisperAct, &QAction::toggled, this, [this, u](bool on) {
+            if (on)
+                m_whisperClients.insert(u.id);
+            else
+                m_whisperClients.remove(u.id);
+            applyWhisperTargets();
+        });
+    }
+    if (!m_whisperClients.isEmpty() || !m_whisperChannels.isEmpty()) {
+        connect(menu.addAction(QStringLiteral("清除私语目标")), &QAction::triggered, this,
+                [this] { clearWhisperTargets(); });
+    }
     menu.addSeparator();
     connect(menu.addAction(QStringLiteral("设置服务器组")), &QAction::triggered, this,
             [this, u] { showServerGroupDialog(u); });
@@ -920,8 +1032,18 @@ void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
             [this, u] { showChannelGroupDialog(u); });
     connect(menu.addAction(QStringLiteral("权限")), &QAction::triggered, this,
             [this, u] { showPermissionsDialog(u); });
-    menu.addSeparator();
     if (!isSelf) {
+        menu.addSeparator();
+        auto* muteAct = menu.addAction(QStringLiteral("静音此用户（本地）"));
+        muteAct->setCheckable(true);
+        muteAct->setChecked(m_mutedUsers.contains(u.id));
+        connect(muteAct, &QAction::toggled, this, [this, u](bool on) {
+            if (on)
+                m_mutedUsers.insert(u.id);
+            else
+                m_mutedUsers.remove(u.id);
+            m_backend->muteUser(u.id, on);
+        });
         connect(menu.addAction(QStringLiteral("将此用户踢出服务器")), &QAction::triggered, this,
                 [this, u] {
                     bool ok = false;
@@ -952,18 +1074,222 @@ void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
             m_backend->banUser(u.id, reason);
         });
     }
-    auto* muteAct = menu.addAction(QStringLiteral("静音此用户（本地）"));
-    muteAct->setCheckable(true);
-    muteAct->setChecked(m_mutedUsers.contains(u.id));
-    connect(muteAct, &QAction::toggled, this, [this, u](bool on) {
-        if (on)
-            m_mutedUsers.insert(u.id);
-        else
-            m_mutedUsers.remove(u.id);
-        m_backend->muteUser(u.id, on);
+    menu.exec(globalPos);
+}
+
+/* ---------------- 私语目标（M5） ---------------- */
+
+void MainWindow::applyWhisperTargets() {
+    QList<quint64> clients = m_whisperClients.values();
+    QList<quint64> channels = m_whisperChannels.values();
+    std::sort(clients.begin(), clients.end());
+    std::sort(channels.begin(), channels.end());
+    m_backend->setWhisperTargets(clients, channels);
+    updateWhisperUi();
+}
+
+void MainWindow::pruneWhisperTargets() {
+    if (m_pruningWhisper)
+        return;
+    /* 断开后清空（core 侧断开时也会自动清除目标） */
+    if (!m_backend->isConnected()) {
+        if (!m_whisperClients.isEmpty() || !m_whisperChannels.isEmpty()) {
+            m_whisperClients.clear();
+            m_whisperChannels.clear();
+            updateWhisperUi();
+        }
+        return;
+    }
+    /* 目标用户/频道已离开服务器时移除，保持按钮计数真实 */
+    QSet<quint64> validClients;
+    QSet<quint64> validChannels;
+    const quint64 selfId = m_backend->selfId();
+    for (const auto& u : m_backend->users())
+        if (u.id != selfId)
+            validClients.insert(u.id);
+    for (const auto& c : m_backend->channels())
+        validChannels.insert(c.id);
+    bool changed = false;
+    for (quint64 id : m_whisperClients)
+        if (!validClients.contains(id)) {
+            m_whisperClients.remove(id);
+            changed = true;
+        }
+    for (quint64 id : m_whisperChannels)
+        if (!validChannels.contains(id)) {
+            m_whisperChannels.remove(id);
+            changed = true;
+        }
+    if (changed) {
+        m_pruningWhisper = true;
+        applyWhisperTargets();
+        m_pruningWhisper = false;
+    }
+}
+
+void MainWindow::toggleWhisperClient(quint64 id) {
+    if (m_whisperClients.contains(id))
+        m_whisperClients.remove(id);
+    else
+        m_whisperClients.insert(id);
+    applyWhisperTargets();
+}
+
+void MainWindow::toggleWhisperChannel(quint64 id) {
+    if (m_whisperChannels.contains(id))
+        m_whisperChannels.remove(id);
+    else
+        m_whisperChannels.insert(id);
+    applyWhisperTargets();
+}
+
+void MainWindow::clearWhisperTargets() {
+    if (m_whisperClients.isEmpty() && m_whisperChannels.isEmpty())
+        return;
+    m_whisperClients.clear();
+    m_whisperChannels.clear();
+    applyWhisperTargets();
+}
+
+void MainWindow::updateWhisperUi() {
+    if (!m_whisperBtn)
+        return;
+    const int clients = m_whisperClients.size();
+    const int channels = m_whisperChannels.size();
+    if (clients == 0 && channels == 0) {
+        m_whisperBtn->setText(QStringLiteral("私语…"));
+        m_whisperBtn->setProperty("active", "false");
+        m_whisperBtn->setToolTip(QStringLiteral("选择私语目标（定向语音，只发送给勾选的用户/频道）"));
+    } else {
+        QStringList parts;
+        if (clients > 0)
+            parts << QStringLiteral("%1 人").arg(clients);
+        if (channels > 0)
+            parts << QStringLiteral("%1 频道").arg(channels);
+        m_whisperBtn->setText(QStringLiteral("私语中 · %1").arg(parts.join(QStringLiteral(" · "))));
+        m_whisperBtn->setProperty("active", "true");
+        /* 悬停提示具体目标名 */
+        QStringList names;
+        for (const auto& u : m_backend->users())
+            if (m_whisperClients.contains(u.id))
+                names << u.nickname;
+        for (const auto& c : m_backend->channels())
+            if (m_whisperChannels.contains(c.id))
+                names << QStringLiteral("#%1").arg(c.name);
+        m_whisperBtn->setToolTip(QStringLiteral("私语目标：%1\n点击修改，说话时只会发送给目标")
+                                     .arg(names.join(QStringLiteral("、"))));
+    }
+    repolish(m_whisperBtn);
+}
+
+void MainWindow::showWhisperDialog() {
+    QDialog dlg(this);
+    dlg.setObjectName(QStringLiteral("WhisperDialog"));
+    dlg.setAttribute(Qt::WA_StyledBackground, true);
+    dlg.setWindowTitle(QStringLiteral("私语目标"));
+    dlg.setModal(true);
+    dlg.setMinimumWidth(560);
+    dlg.setMinimumHeight(440);
+
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->setSpacing(10);
+
+    auto* hint = new QLabel(QStringLiteral(
+        "勾选用户或频道后，你的语音只会发送给目标（按键说话 F8 或音量门触发均生效）。\n"
+        "不选任何目标 = 恢复普通频道语音。"), &dlg);
+    hint->setObjectName(QStringLiteral("WhisperHint"));
+    hint->setWordWrap(true);
+    lay->addWidget(hint);
+
+    auto* cols = new QHBoxLayout;
+    cols->setSpacing(12);
+
+    /* 左：用户；右：频道 */
+    auto makeList = [&dlg](const QString& title) {
+        auto* box = new QVBoxLayout;
+        auto* label = new QLabel(title, &dlg);
+        label->setObjectName(QStringLiteral("WhisperColumnTitle"));
+        box->addWidget(label);
+        auto* list = new QListWidget(&dlg);
+        list->setObjectName(QStringLiteral("WhisperList"));
+        box->addWidget(list, 1);
+        return std::pair<QVBoxLayout*, QListWidget*>{box, list};
+    };
+    auto [userBox, userList] = makeList(QStringLiteral("用户"));
+    auto [chanBox, chanList] = makeList(QStringLiteral("频道"));
+    cols->addLayout(userBox, 1);
+    cols->addLayout(chanBox, 1);
+    lay->addLayout(cols, 1);
+
+    const auto& users = m_backend->users();
+    const auto& chans = m_backend->channels();
+    const quint64 selfId = m_backend->selfId();
+    bool anyUser = false;
+    for (const auto& u : users) {
+        if (u.id == selfId)
+            continue;
+        QString label = u.nickname;
+        for (const auto& c : chans)
+            if (c.id == u.channelId)
+                label += QStringLiteral(" · %1").arg(c.name);
+        auto* item = new QListWidgetItem(label, userList);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(m_whisperClients.contains(u.id) ? Qt::Checked : Qt::Unchecked);
+        item->setData(Qt::UserRole, qlonglong(u.id));
+        anyUser = true;
+    }
+    if (!anyUser)
+        userList->addItem(QStringLiteral("（当前没有其他用户）"));
+    bool anyChan = false;
+    for (const auto& c : chans) {
+        auto* item = new QListWidgetItem(c.name, chanList);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(m_whisperChannels.contains(c.id) ? Qt::Checked : Qt::Unchecked);
+        item->setData(Qt::UserRole, qlonglong(c.id));
+        anyChan = true;
+    }
+    if (!anyChan)
+        chanList->addItem(QStringLiteral("（当前没有频道）"));
+
+    /* 按钮行 */
+    auto* btnRow = new QHBoxLayout;
+    auto* clearBtn = new QPushButton(QStringLiteral("清除全部"), &dlg);
+    auto* cancelBtn = new QPushButton(QStringLiteral("取消"), &dlg);
+    auto* okBtn = new QPushButton(QStringLiteral("应用"), &dlg);
+    okBtn->setObjectName(QStringLiteral("PrimaryButton"));
+    okBtn->setDefault(true);
+    btnRow->addWidget(clearBtn);
+    btnRow->addStretch(1);
+    btnRow->addWidget(cancelBtn);
+    btnRow->addWidget(okBtn);
+    lay->addLayout(btnRow);
+
+    connect(clearBtn, &QPushButton::clicked, &dlg, [userList, chanList] {
+        for (int i = 0; i < userList->count(); ++i)
+            userList->item(i)->setCheckState(Qt::Unchecked);
+        for (int i = 0; i < chanList->count(); ++i)
+            chanList->item(i)->setCheckState(Qt::Unchecked);
     });
-    stub(QStringLiteral("客户端连接信息"));
-    menu.exec(parent->mapToGlobal(QPoint(parent->width() + 2, parent->rect().center().y() - menu.sizeHint().height() / 2)));
+    connect(okBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    connect(cancelBtn, &QPushButton::clicked, &dlg, &QDialog::reject);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    QSet<quint64> nextClients;
+    for (int i = 0; i < userList->count(); ++i) {
+        auto* item = userList->item(i);
+        if (item->checkState() == Qt::Checked)
+            nextClients.insert(quint64(item->data(Qt::UserRole).toULongLong()));
+    }
+    QSet<quint64> nextChannels;
+    for (int i = 0; i < chanList->count(); ++i) {
+        auto* item = chanList->item(i);
+        if (item->checkState() == Qt::Checked)
+            nextChannels.insert(quint64(item->data(Qt::UserRole).toULongLong()));
+    }
+    m_whisperClients = nextClients;
+    m_whisperChannels = nextChannels;
+    applyWhisperTargets();
 }
 
 /* 组管理（M3）：复选列表，确定后按差异逐个下发 */
@@ -1091,9 +1417,12 @@ void MainWindow::buildAudioPanel() {
     m_dspKeyboard = new QCheckBox(QStringLiteral("抑制键盘声"), this);
     m_dspEchoCancel = new QCheckBox(QStringLiteral("回声消除"), this);
     m_dspNoise = new QCheckBox(QStringLiteral("消除背景噪音"), this);
-    m_dspDuck = new QCheckBox(QStringLiteral("回声抑制 [闪避]"), this);
+    m_dspDuck = new QCheckBox(QStringLiteral("说话时闪避他人音量"), this);
     for (auto* c : {m_dspKeyboard, m_dspEchoCancel, m_dspNoise, m_dspDuck})
         c->setObjectName(QStringLiteral("DspCheck"));
+    m_dspKeyboard->setToolTip(QStringLiteral("抑制打字、机械键盘等瞬态敲击声"));
+    m_dspNoise->setToolTip(QStringLiteral("降低风扇、电流声等稳态背景噪声"));
+    m_dspDuck->setToolTip(QStringLiteral("开启后，我说话时其他用户的音量会临时衰减"));
     m_dspKeyboard->setChecked(
         m_settings.value(QStringLiteral("audio/dspTransient"), true).toBool());
     /* 回声消除为实验性（仅音箱场景需要，建议戴耳机时关闭） */
@@ -1102,12 +1431,13 @@ void MainWindow::buildAudioPanel() {
     m_dspEchoCancel->setToolTip(QStringLiteral("实验性：用音箱时建议开启，戴耳机请关闭"));
     m_dspNoise->setChecked(
         m_settings.value(QStringLiteral("audio/dspNoise"), true).toBool());
+    /* 闪避默认关闭（与 core 的 0 dB 默认一致） */
     m_dspDuck->setChecked(
-        m_settings.value(QStringLiteral("audio/dspDuck"), true).toBool());
+        m_settings.value(QStringLiteral("audio/dspDuck"), false).toBool());
 
     m_duckAmount = new QSlider(Qt::Horizontal, this);
     m_duckAmount->setRange(0, 40);
-    m_duckAmount->setValue(m_settings.value(QStringLiteral("audio/duckDb"), 10).toInt());
+    m_duckAmount->setValue(m_settings.value(QStringLiteral("audio/duckDb"), 0).toInt());
     m_duckSpin = new QSpinBox(this);
     m_duckSpin->setRange(0, 40);
     m_duckSpin->setValue(m_duckAmount->value());
@@ -1120,7 +1450,10 @@ void MainWindow::buildAudioPanel() {
         m_backend->setNoiseReduction(m_dspNoise->isChecked());
         m_backend->setTransientSuppression(m_dspKeyboard->isChecked());
         m_backend->setEchoCancellation(m_dspEchoCancel->isChecked());
-        m_backend->setDuckDb(m_dspDuck->isChecked() ? float(m_duckSpin->value()) : 0.f);
+        const bool duckOn = m_dspDuck->isChecked();
+        m_backend->setDuckDb(duckOn ? float(m_duckSpin->value()) : 0.f);
+        m_duckAmount->setEnabled(duckOn);
+        m_duckSpin->setEnabled(duckOn);
     };
     connect(m_dspNoise, &QCheckBox::toggled, this, [this, pushDsp](bool on) {
         m_settings.setValue(QStringLiteral("audio/dspNoise"), on);
@@ -1290,14 +1623,9 @@ void MainWindow::buildIdentityArea() {
     m_themeBtn = new QPushButton(m_identityPop);
     m_themeBtn->setObjectName(QStringLiteral("PttButton"));
     connect(m_themeBtn, &QPushButton::clicked, this, [this] {
-        Theme::instance().apply(Theme::instance().current() == QStringLiteral("light")
-                                    ? QStringLiteral("dark")
-                                    : QStringLiteral("light"));
-        m_themeBtn->setText(Theme::instance().current() == QStringLiteral("light")
-                                ? QStringLiteral("切换深色")
-                                : QStringLiteral("切换浅色"));
-        m_settings.setValue(QStringLiteral("ui/theme"), Theme::instance().current());
-        update();
+        applyThemeChoice(Theme::instance().current() == QStringLiteral("light")
+                             ? QStringLiteral("dark")
+                             : QStringLiteral("light"));
     });
 
     lay->addWidget(new QLabel(QStringLiteral("昵称"), m_identityPop));
@@ -1339,8 +1667,17 @@ void MainWindow::showIdentityPopover() {
     m_identityPop->show();
 }
 
-void MainWindow::refreshIdentities() {
-    if (!m_identityCombo)
+/* 统一的主题切换入口：设置菜单 / 设置页 / 身份弹层共用，保证按钮文案同步 */
+void MainWindow::applyThemeChoice(const QString& themeName) {
+    if (Theme::instance().current() != themeName)
+        Theme::instance().apply(themeName);
+    m_settings.setValue(QStringLiteral("ui/theme"), themeName);
+    if (m_themeBtn)
+        m_themeBtn->setText(themeName == QStringLiteral("light") ? QStringLiteral("切换深色")
+                                                                 : QStringLiteral("切换浅色"));
+}
+
+void MainWindow::refreshIdentities() {    if (!m_identityCombo)
         return;
     const QString active = m_backend->activeIdentity();
     QSignalBlocker blk(m_identityCombo);
@@ -1414,29 +1751,22 @@ void MainWindow::showSettingsMenu() {
     darkAct->setCheckable(true);
     lightAct->setChecked(Theme::instance().current() == QStringLiteral("light"));
     darkAct->setChecked(Theme::instance().current() != QStringLiteral("light"));
-    connect(lightAct, &QAction::triggered, this, [this] {
-        Theme::instance().apply(QStringLiteral("light"));
-        m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("light"));
-    });
-    connect(darkAct, &QAction::triggered, this, [this] {
-        Theme::instance().apply(QStringLiteral("dark"));
-        m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("dark"));
-    });
-
-    auto* toolsSub = menu.addMenu(QStringLiteral("工具"));
-    toolsSub->addAction(QStringLiteral("文件浏览器"))->setEnabled(false);
-    toolsSub->addAction(QStringLiteral("服务器查询"))->setEnabled(false);
-    toolsSub->addAction(QStringLiteral("消息中心"))->setEnabled(false);
+    connect(lightAct, &QAction::triggered, this,
+            [this] { applyThemeChoice(QStringLiteral("light")); });
+    connect(darkAct, &QAction::triggered, this,
+            [this] { applyThemeChoice(QStringLiteral("dark")); });
 
     auto* helpSub = menu.addMenu(QStringLiteral("帮助"));
     auto* aboutAct = helpSub->addAction(QStringLiteral("关于 Tomospeak"));
     connect(aboutAct, &QAction::triggered, this, [this] {
         QMessageBox::about(this, QStringLiteral("关于 Tomospeak"),
-                           QStringLiteral("Tomospeak 0.1.0\n原生 Qt Widgets + tsclientlib\n"
-                                          "风格基于 Catppuccin Latte/Mocha"));
+                           QStringLiteral("Tomospeak %1\n原生 Qt Widgets + tsclientlib\n"
+                                          "风格基于 Catppuccin Latte/Mocha")
+                               .arg(QStringLiteral(TOMOSPEAK_VERSION)));
     });
 
-    menu.exec(m_settingsBtn->mapToGlobal(QPoint(m_settingsBtn->width() + 4, -menu.sizeHint().height())));
+    /* 菜单出现在设置按钮正下方 */
+    menu.exec(m_settingsBtn->mapToGlobal(QPoint(0, m_settingsBtn->height() + 4)));
 }
 
 void MainWindow::buildSettingsDialog() {
@@ -1620,19 +1950,22 @@ void MainWindow::buildSettingsDialog() {
     syncPair(dlgOutDev, m_sideOutDev);
     syncPair(dlgOutDev, m_panelOutDev);
 
-    /* 快捷键 */
+    /* 快捷键（诚实展示当前状态） */
     auto* keysLay = makePage(nullptr);
-    keysLay->addWidget(new QLabel(QStringLiteral("全局快捷键（待实现；当前 F8 仅在应用窗口聚焦时有效）"), m_settingsDialog));
-    const QStringList keys = {QStringLiteral("按键说话 — F8"),
-                              QStringLiteral("麦克风静音 — 未分配"),
-                              QStringLiteral("扬声器静音 — 未分配"),
-                              QStringLiteral("打开设置 — 未分配")};
+    keysLay->addWidget(new QLabel(QStringLiteral("当前支持（应用窗口聚焦时有效）："), m_settingsDialog));
+    const QStringList keys = {QStringLiteral("F8 — 按住说话 / 松开停止（需先开启主界面的“按键说话”）")};
     for (const QString& k : keys) {
-        auto* item = new QPushButton(k, m_settingsDialog);
-        item->setObjectName(QStringLiteral("SettingsNavItem"));
-        item->setEnabled(false);
+        auto* item = new QLabel(k, m_settingsDialog);
+        item->setObjectName(QStringLiteral("HotkeyRow"));
+        item->setWordWrap(true);
         keysLay->addWidget(item);
     }
+    auto* keysNote = new QLabel(
+        QStringLiteral("全局快捷键（应用未聚焦时也响应）尚未实现，需要系统级按键监听支持。"),
+        m_settingsDialog);
+    keysNote->setObjectName(QStringLiteral("SettingsHint"));
+    keysNote->setWordWrap(true);
+    keysLay->addWidget(keysNote);
     keysLay->addStretch(1);
 
     /* 外观 */
@@ -1642,16 +1975,12 @@ void MainWindow::buildSettingsDialog() {
     (Theme::instance().current() == QStringLiteral("light") ? lightRadio : darkRadio)
         ->setChecked(true);
     connect(lightRadio, &QRadioButton::toggled, this, [this](bool on) {
-        if (on) {
-            Theme::instance().apply(QStringLiteral("light"));
-            m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("light"));
-        }
+        if (on)
+            applyThemeChoice(QStringLiteral("light"));
     });
     connect(darkRadio, &QRadioButton::toggled, this, [this](bool on) {
-        if (on) {
-            Theme::instance().apply(QStringLiteral("dark"));
-            m_settings.setValue(QStringLiteral("ui/theme"), QStringLiteral("dark"));
-        }
+        if (on)
+            applyThemeChoice(QStringLiteral("dark"));
     });
     lookLay->addWidget(lightRadio);
     lookLay->addWidget(darkRadio);
@@ -1660,10 +1989,11 @@ void MainWindow::buildSettingsDialog() {
     /* 关于 */
     auto* aboutLay = makePage(nullptr);
     auto* about = new QLabel(QStringLiteral(
-        "<b>Tomospeak 0.1.0</b><br><br>"
+        "<b>Tomospeak %1</b><br><br>"
         "原生 Qt Widgets 客户端，功能层基于开源 tsclientlib（Rust）。<br>"
+        "支持私语（定向语音）、真实音频与 DSP、频道/用户组管理、多身份。<br>"
         "视觉风格继承自 Catppuccin Latte（浅色）/ Mocha（深色）。<br><br>"
-        "Inter 字体遵循 SIL OFL 1.1 许可。"), m_settingsDialog);
+        "Inter 字体遵循 SIL OFL 1.1 许可。").arg(QStringLiteral(TOMOSPEAK_VERSION)), m_settingsDialog);
     about->setTextFormat(Qt::RichText);
     about->setWordWrap(true);
     aboutLay->addWidget(about);
@@ -1673,15 +2003,43 @@ void MainWindow::buildSettingsDialog() {
 /* ---------------- 通用 ---------------- */
 
 void MainWindow::toast(const QString& text) {
-    auto* label = new QLabel(text, this);
-    label->setObjectName(QStringLiteral("Toast"));
-    label->setAttribute(Qt::WA_DeleteOnClose);
-    label->setAttribute(Qt::WA_StyledBackground, true);
-    label->setFixedWidth(qMin(420, fontMetrics().horizontalAdvance(text) + 32));
-    label->adjustSize();
-    label->move((width() - label->width()) / 2, height() - 72);
-    label->show();
-    QTimer::singleShot(2600, label, &QWidget::close);
+    if (!m_toast) {
+        m_toast = new QLabel(this);
+        m_toast->setObjectName(QStringLiteral("Toast"));
+        m_toast->setAttribute(Qt::WA_StyledBackground, true);
+        m_toast->setAttribute(Qt::WA_TransparentForMouseEvents, true);
+        m_toast->setWordWrap(true);
+        m_toast->setAlignment(Qt::AlignCenter);
+        m_toast->hide();
+        m_toastTimer = new QTimer(this);
+        m_toastTimer->setSingleShot(true);
+        connect(m_toastTimer, &QTimer::timeout, m_toast, &QWidget::hide);
+    }
+    /* 按窗口宽度换行，长消息不再被截断 */
+    const int maxW = qMin(460, qMax(width() - 48, 200));
+    const QFontMetrics fm(m_toast->font());
+    const QRect wide = fm.boundingRect(QRect(0, 0, maxW - 32, 10000), Qt::TextWordWrap, text);
+    const int w = qMin(maxW, wide.width() + 36);
+    const QRect wrapped =
+        fm.boundingRect(QRect(0, 0, w - 32, 10000), Qt::TextWordWrap, text);
+    m_toast->setFixedSize(w, wrapped.height() + 28);
+    m_toast->setText(text);
+    positionToast();
+    m_toast->raise();
+    m_toast->show();
+    m_toastTimer->start(2600);
+}
+
+void MainWindow::positionToast() {
+    if (!m_toast)
+        return;
+    m_toast->move((width() - m_toast->width()) / 2,
+                  height() - m_toast->height() - 56);
+}
+
+void MainWindow::resizeEvent(QResizeEvent* e) {
+    QMainWindow::resizeEvent(e);
+    positionToast();
 }
 
 /* 通知音效（M4）：读取开关与音效包目录后交给 backend（core 混音播放） */

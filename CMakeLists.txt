@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.21)
-project(tomospeak VERSION 0.1.0 LANGUAGES CXX)
+project(tomospeak VERSION 0.5.0 LANGUAGES CXX)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -44,10 +44,18 @@ if(TOMOSPEAK_WITH_CORE)
     add_library(tomospeak_core STATIC IMPORTED GLOBAL)
     set_target_properties(tomospeak_core PROPERTIES
         IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a
+        IMPORTED_LOCATION_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a
     )
     add_dependencies(tomospeak_core core_build)
     target_compile_definitions(tomospeak PRIVATE TOMOSPEAK_WITH_CORE=1)
-    target_link_libraries(tomospeak PRIVATE tomospeak_core opus pulse asound pthread dl m)
+    # Windows：Opus 由 audiopus_sys 自带源码静态编译进 core；
+    # Rust std/cpal(WASAPI) 需要的 Windows 系统库手动补齐。
+    if(WIN32)
+        target_link_libraries(tomospeak PRIVATE tomospeak_core
+            ws2_32 userenv bcrypt ntdll advapi32 ole32 oleaut32 uuid winmm)
+    else()
+        target_link_libraries(tomospeak PRIVATE tomospeak_core opus pulse asound pthread dl m)
+    endif()
 endif()
 
 target_include_directories(tomospeak PRIVATE
@@ -56,7 +64,24 @@ target_include_directories(tomospeak PRIVATE
 )
 target_compile_definitions(tomospeak PRIVATE
     TOMOSPEAK_SOURCE_DIR="${CMAKE_CURRENT_SOURCE_DIR}"
+    TOMOSPEAK_VERSION="${PROJECT_VERSION}"
 )
 target_link_libraries(tomospeak PRIVATE Qt6::Widgets)
+
+# Windows：GUI 子系统（双击 exe 不弹黑窗口；EntryPointPrivate 提供 main→WinMain 适配）
+if(WIN32)
+    set_target_properties(tomospeak PROPERTIES WIN32_EXECUTABLE ON)
+    target_link_libraries(tomospeak PRIVATE Qt6::EntryPointPrivate)
+endif()
+
+# 构建后把 styles/assets 拷到可执行文件旁，exe 目录即可独立运行
+add_custom_command(TARGET tomospeak POST_BUILD
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_CURRENT_SOURCE_DIR}/styles $<TARGET_FILE_DIR:tomospeak>/styles
+    COMMAND ${CMAKE_COMMAND} -E copy_directory
+            ${CMAKE_CURRENT_SOURCE_DIR}/assets $<TARGET_FILE_DIR:tomospeak>/assets
+    COMMENT "Copy styles & assets next to the executable"
+    VERBATIM
+)
 
 # Rust core（core/）由 cargo 独立构建；C ABI 链接在 FfiBackend 落地时接入。

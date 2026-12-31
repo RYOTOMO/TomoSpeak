@@ -30,7 +30,7 @@ void AvatarChip::setNickname(const QString& nickname) {
     if (m_nickname == nickname)
         return;
     m_nickname = nickname;
-    setToolTip(nickname);
+    updateToolTip();
     refresh();
     update();
 }
@@ -39,7 +39,23 @@ void AvatarChip::setTalking(bool talking) {
     if (m_talking == talking)
         return;
     m_talking = talking;
+    updateToolTip();
     update();
+}
+
+void AvatarChip::setWhispering(bool whispering) {
+    if (m_whispering == whispering)
+        return;
+    m_whispering = whispering;
+    updateToolTip();
+    update();
+}
+
+void AvatarChip::updateToolTip() {
+    QString tip = m_nickname;
+    if (m_whispering)
+        tip += QStringLiteral(" · 私语中");
+    setToolTip(tip);
 }
 
 void AvatarChip::refresh() {
@@ -61,7 +77,7 @@ void AvatarChip::paintEvent(QPaintEvent*) {
     QPainter p(this);
     p.setRenderHint(QPainter::Antialiasing);
 
-    const QRectF r = rect().adjusted(1, 1, -1, -1);
+    const QRectF r = rect().adjusted(3, 3, -3, -3);
     const QColor bg = colorForNickname(m_nickname);
 
     QPainterPath path;
@@ -74,10 +90,23 @@ void AvatarChip::paintEvent(QPaintEvent*) {
         p.fillRect(rect(), QColor(0, 0, 0, 40));
     p.restore();
 
+    if (m_whispering) {
+        /* 私语：外圈虚线（桃色），与普通说话的实线强调环区分 */
+        const QColor whisperColor = Theme::instance().current() == QStringLiteral("dark")
+                                        ? QColor(QStringLiteral("#fab387"))
+                                        : QColor(QStringLiteral("#fe640b"));
+        QPen pen(whisperColor, 2.0, Qt::DashLine);
+        pen.setCapStyle(Qt::RoundCap);
+        p.setPen(pen);
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(rect().adjusted(1.2, 1.2, -1.2, -1.2));
+    }
     if (m_talking) {
+        const QRectF talkRing = rect().adjusted(1.8, 1.8, -1.8, -1.8);
         QPen pen(Theme::instance().color(QStringLiteral("accent")), 2.4);
         p.setPen(pen);
-        p.drawEllipse(r.adjusted(-1.2, -1.2, 1.2, 1.2));
+        p.setBrush(Qt::NoBrush);
+        p.drawEllipse(talkRing);
     }
 
     if (!text().isEmpty()) {

@@ -15,6 +15,9 @@ public:
     void setTalking(bool talking);
     bool talking() const { return m_talking; }
 
+    void setWhispering(bool whispering);
+    bool whispering() const { return m_whispering; }
+
     /* 根据昵称计算稳定的头像背景色 */
     static QColor colorForNickname(const QString& nickname);
 
@@ -25,6 +28,9 @@ protected:
 private:
     void refresh();
 
+    void updateToolTip();
+
     QString m_nickname;
     bool m_talking = false;
+    bool m_whispering = false;
 };

@@ -156,6 +156,10 @@ void MockBackend::disconnect() {
     if (!m_connected)
         return;
     m_connected = false;
+    m_whisperClients.clear();
+    m_whisperChannels.clear();
+    for (auto& u : m_users)
+        u.whispering = false;
     emit disconnected(QStringLiteral("手动断开"));
 }
 
@@ -219,6 +223,10 @@ void MockBackend::sendPrivateMessage(quint64 clientId, const QString& text) {
             emit messageReceived(clientId,
                                  QStringLiteral("收到：「%1」（模拟回复）").arg(text));
     });
+}
+
+void MockBackend::simulateIncomingMessage(quint64 clientId, const QString& text) {
+    emit messageReceived(clientId, text);
 }
 
 void MockBackend::setUserVolume(quint64 clientId, float db) { m_volumes[clientId] = db; }
@@ -307,6 +315,39 @@ void MockBackend::setUserServerGroup(quint64 clientId, quint64 groupId, bool add
 void MockBackend::setUserChannelGroup(quint64 clientId, quint64 groupId) {
     m_userChannelGroup[clientId] = groupId;
     emit userGroupsUpdated(clientId);
+}
+
+void MockBackend::setWhisperTargets(const QList<quint64>& clientIds,
+                                    const QList<quint64>& channelIds) {
+    m_whisperClients = clientIds;
+    m_whisperChannels = channelIds;
+    /* 演示用：把第一个目标用户标记为“私语中”，让界面能看到入站徽标 */
+    quint64 demoId = 0;
+    for (quint64 id : clientIds) {
+        if (id != m_selfId && findUser(id)) {
+            demoId = id;
+            break;
+        }
+    }
+    if (demoId == 0) {
+        for (quint64 channelId : channelIds) {
+            for (const auto& u : m_users) {
+                if (u.channelId == channelId && u.id != m_selfId) {
+                    demoId = u.id;
+                    break;
+                }
+            }
+            if (demoId != 0)
+                break;
+        }
+    }
+    for (auto& u : m_users) {
+        const bool want = (u.id == demoId);
+        if (u.whispering == want)
+            continue;
+        u.whispering = want;
+        emit userUpdated(u);
+    }
 }
 
 void MockBackend::requestUserPermissions(quint64 clientId) {

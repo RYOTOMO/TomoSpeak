@@ -18,6 +18,7 @@
 #include <QScrollArea>
 #include <QSettings>
 #include <QSet>
+#include <QTimer>
 #include <QVBoxLayout>
 
 class ChatDialog;
@@ -32,6 +33,7 @@ protected:
     void keyPressEvent(QKeyEvent*) override;
     void keyReleaseEvent(QKeyEvent*) override;
     void changeEvent(QEvent*) override;
+    void resizeEvent(QResizeEvent*) override;
 
 private:
     /* --- 持久化 --- */
@@ -68,8 +70,9 @@ private:
     void rebuildChannels();
     void rebuildUsers();
     void rebuildAvatarRail();
-    void showUserContextMenu(QWidget* parent, const TsUserInfo& u);
-    void showChannelContextMenu(QWidget* parent, const TsChannelInfo& c);
+    void showUserContextMenu(QWidget* parent, const TsUserInfo& u, const QPoint& globalPos);
+    void showChannelContextMenu(QWidget* parent, const TsChannelInfo& c,
+                                const QPoint& globalPos);
     void showEditChannelDialog(const TsChannelInfo& c);
     void showServerGroupDialog(const TsUserInfo& u);
     void showChannelGroupDialog(const TsUserInfo& u);
@@ -79,6 +82,17 @@ private:
     void openChat(quint64 userId);
     void playSound(const QString& event);
     void toast(const QString& text);
+    void positionToast();
+    void applyThemeChoice(const QString& themeName);
+
+    /* --- 私语（M5） --- */
+    void showWhisperDialog();
+    void applyWhisperTargets();
+    void pruneWhisperTargets();
+    void updateWhisperUi();
+    void toggleWhisperClient(quint64 id);
+    void toggleWhisperChannel(quint64 id);
+    void clearWhisperTargets();
 
     TsBackend* m_backend = nullptr;
 
@@ -125,7 +139,13 @@ private:
     QSlider* m_duckAmount = nullptr;
     QSpinBox* m_duckSpin = nullptr;
     QPushButton* m_pttBtn = nullptr;
+    QPushButton* m_whisperBtn = nullptr;
     bool m_pttPressed = false;
+
+    /* 私语（M5） */
+    QSet<quint64> m_whisperClients;
+    QSet<quint64> m_whisperChannels;
+    bool m_pruningWhisper = false;
 
     /* 身份 */
     QPushButton* m_identityBtn = nullptr;
@@ -136,6 +156,11 @@ private:
     QComboBox* m_identityCombo = nullptr;
     QLabel* m_uidLabel = nullptr;
     QSet<quint64> m_mutedUsers;
+    QHash<quint64, float> m_userVolumes;
+
+    /* Toast 气泡（复用同一个控件，自动换行并随窗口缩放重新定位） */
+    QLabel* m_toast = nullptr;
+    QTimer* m_toastTimer = nullptr;
 
     /* 私聊（M4） */
     QHash<quint64, QPointer<ChatDialog>> m_chats;

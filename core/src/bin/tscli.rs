@@ -18,6 +18,9 @@
 //! create <name>           create a channel in the root
 //! mute / unmute           toggle your own input mute
 //! away / back             set away state
+//! gate <db>               capture gate threshold in dBFS (e.g. -50 = always open)
+//! whisper <clid>...       whisper to clients (whisperchan for channels)
+//! whisperoff              disable whisper (normal channel voice)
 //! quit                    disconnect and exit
 //! help                    list commands
 //! ```
@@ -55,7 +58,7 @@ fn print_event(event: &TsEvent) {
             for i in 0..event.user_count as usize {
                 let u = unsafe { *event.users.add(i) };
                 println!(
-                    "   user id={} channel={} nick={} in_muted={} out_muted={} away={} talking={}",
+                    "   user id={} channel={} nick={} in_muted={} out_muted={} away={} talking={} whispering={}",
                     u.id,
                     u.channel_id,
                     text(u.nickname),
@@ -63,6 +66,7 @@ fn print_event(event: &TsEvent) {
                     u.output_muted,
                     u.away,
                     u.talking,
+                    u.whispering,
                 );
             }
         }
@@ -71,7 +75,7 @@ fn print_event(event: &TsEvent) {
                 let u = unsafe { *event.users };
                 println!(
                     "== UserUpdated id={}: channel={} nick={} in_muted={} out_muted={} away={} \
-                     talking={}",
+                     talking={} whispering={}",
                     event.target_id,
                     u.channel_id,
                     text(u.nickname),
@@ -79,6 +83,7 @@ fn print_event(event: &TsEvent) {
                     u.output_muted,
                     u.away,
                     u.talking,
+                    u.whispering,
                 );
             } else {
                 println!("== UserUpdated id={}", event.target_id);
@@ -143,7 +148,7 @@ fn c_string(ptr: *const std::ffi::c_char) -> String {
 }
 
 fn help() {
-    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | dsp <noise|transient|echo> <on|off> | duck <db> | notify <event> | notifyvol <0..1> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
+    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | dsp <noise|transient|echo> <on|off> | duck <db> | gate <db> | whisper <clid>... | whisperchan <chanid>... | whisperoff | notify <event> | notifyvol <0..1> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
 }
 
 struct Args {
@@ -721,6 +726,49 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                 }
                 _ => eprintln!("usage: dsp <noise|transient|echo> <on|off>"),
             }
+            true
+        }
+        "gate" => {
+            match rest.parse::<f32>() {
+                Ok(db) => unsafe { tomospeak_core::ts_set_gate_threshold_db(core, db) },
+                _ => eprintln!("usage: gate <db>"),
+            }
+            true
+        }
+        "whisper" | "whisperchan" => {
+            let ids: Option<Vec<u64>> = rest
+                .split_whitespace()
+                .map(|s| s.parse::<u64>().ok())
+                .collect();
+            match ids {
+                Some(ids) if !ids.is_empty() => {
+                    let (clients, ccount, channels, chcount) = if cmd == "whisper" {
+                        (ids.as_ptr(), ids.len() as u32, ptr::null(), 0)
+                    } else {
+                        (ptr::null(), 0, ids.as_ptr(), ids.len() as u32)
+                    };
+                    check(
+                        core,
+                        unsafe {
+                            tomospeak_core::ts_set_whisper_targets(
+                                core, clients, ccount, channels, chcount,
+                            )
+                        },
+                        "whisper",
+                    );
+                }
+                _ => eprintln!("usage: {cmd} <id> [id ...]"),
+            }
+            true
+        }
+        "whisperoff" => {
+            check(
+                core,
+                unsafe {
+                    tomospeak_core::ts_set_whisper_targets(core, ptr::null(), 0, ptr::null(), 0)
+                },
+                "whisperoff",
+            );
             true
         }
         "duck" => {

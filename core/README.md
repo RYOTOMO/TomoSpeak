@@ -94,11 +94,12 @@ Audio & voice:
 | source | tomospeak |
 | --- | --- |
 | capture frame RMS (every 2nd 20 ms frame = 25 Hz) | `MicLevel` (`level` = 0..1 mapped from -50..0 dBFS), emitted even while disconnected |
-| capture gate open (20 ms Opus frame) | `tsclientlib` `C2S` Opus voice packet sent through `Command::SendAudio` |
+| capture gate open (20 ms Opus frame) | `tsclientlib` `C2S` Opus voice packet sent through `Command::SendAudio` (or `C2SWhisper` when whisper targets are set, see M5) |
 | capture gate closed after speaking | empty Opus packet (end of speech) |
 | `SyncStreamItem::Audio` (S2C / S2CWhisper) | pushed into `AudioHandler<ClientId>`, decoded and mixed |
 | playback callback | mixer (48 kHz stereo) → per-user gain/mute → ducking → notifications → resampler → device format/channels |
 | remote VAD / own gate state | `TsUser.talking` in `TsEvent_UserUpdated` (drained every 250 ms) and in list rebuilds |
+| incoming `S2CWhisper` packets with payload | `TsUser.whispering = true` (`TsEvent_UserUpdated`); a plain `S2C` packet or any end-of-stream marker clears it |
 
 ## tsclientlib API gaps / follow-ups
 
@@ -124,8 +125,8 @@ still change. Things this crate deliberately does not implement yet:
    (`clientpermlist -permsid`, delivered as `TsEvent_UserPermissions`) is
    implemented; editing permission assignments, channel/group permission
    lists and privilege keys are not part of the ABI yet.
-5. **File transfer, ban lists, whispers** — outside the current ABI
-   contract.
+5. **File transfer, ban lists** — outside the current ABI contract.
+   **Whisper is implemented as of M5** (see the "Whisper (M5)" section).
 6. **Upstream quirks observed while integrating** (for reference, not bugs on
    our side):
    * tsclientlib does **not** request the channel/client lists itself after
@@ -313,6 +314,40 @@ cancellation OFF, ducking 0 dB.
   `ts_set_playback_duck_db`, `ts_set_notification_dir`,
   `ts_play_notification`, `ts_set_notification_volume` — all NULL-safe;
   header and static library now have 51 matching exported functions.
+
+## Whisper (M5)
+
+Targeted voice ("whisper"): the microphone stream is sent only to the chosen
+clients / channels instead of the whole current channel.
+
+* **Target API**: `ts_set_whisper_targets(core, clients, client_count,
+  channels, channel_count)` validates synchronously: `NULL` list + non-zero
+  count, more than 255 entries per list, client id `0` / `> u16::MAX` and
+  channel id `0` are rejected (non-zero return + `ts_last_error`); passing
+  `NULL`/0 for both lists clears the targets (back to normal channel voice).
+  Lists are copied, sorted and de-duplicated, so callers may pass unsorted
+  input. Calling with a NULL core returns `-1`. Targets are stored
+  connection-independently and **cleared automatically on disconnect**.
+* **Packet building**: while targets are active, every capture frame is
+  serialized as `AudioData::C2SWhisper { id, codec, channels, clients, data }`
+  (id + codec u8 + channel/client counts + `u64`/`u16` big-endian id lists +
+  Opus payload) and sent as `PacketType::VoiceWhisper`. The end-of-stream
+  packet (gate closed / PTT released) is also a whisper packet, matching the
+  upstream requirement that the stream end marker uses the same packet type.
+  A snapshot of the targets is taken per frame under the audio lock.
+* **Incoming state**: `SyncStreamItem::Audio` inspects each packet before
+  playback — `S2CWhisper` with payload (>1 byte) marks the sender
+  `whispering = true`; a plain `S2C` packet or a 0/1-byte end marker clears
+  it. The flag rides on the existing `TsEvent_UserUpdated` drain (250 ms) and
+  on every list rebuild, so the UI shows it like `talking`.
+* **UI-side flags**: `TsUser` grew a `whispering` bool (struct size stays
+  32 bytes; offset 28, covered by the cabi static asserts). Disconnect
+  resets emit `whispering = false` for everyone still marked, before the
+  `Disconnected` event reaches the UI.
+* **New FFI (M5)**: `ts_set_whisper_targets` — header and static library now
+  have 52 matching exported functions. `tscli` gained `whisper <clid>...`,
+  `whisperchan <chanid>...` and `whisperoff` commands; user prints now
+  include `whispering=`.
 
 ## ABI notes after M1 integration
 

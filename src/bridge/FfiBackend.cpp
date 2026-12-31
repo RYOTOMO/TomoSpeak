@@ -2,6 +2,7 @@
 #include "FfiBackend.h"
 #include <QMetaObject>
 #include <QStandardPaths>
+#include <vector>
 
 namespace {
 QString safeText(const char* s) {
@@ -89,6 +90,7 @@ void FfiBackend::onEvent(const TsEvent* e, void* userdata) {
         ui.outputMuted = u.output_muted;
         ui.away = u.away;
         ui.talking = u.talking;
+        ui.whispering = u.whispering;
         p.users << ui;
     }
     {
@@ -121,6 +123,12 @@ void FfiBackend::drain() {
             break;
         case TsEvent_Disconnected:
             m_connected = false;
+            m_channels.clear();
+            m_users.clear();
+            m_currentChannel = 0;
+            m_selfId = 0;
+            emit channelListUpdated();
+            emit userListUpdated();
             emit disconnected(p.text);
             break;
         case TsEvent_ServerUpdated:
@@ -315,6 +323,29 @@ void FfiBackend::playNotification(const QString& event) {
 void FfiBackend::setNotificationVolume(float volume) {
     if (m_core)
         ts_set_notification_volume(m_core, volume);
+}
+
+void FfiBackend::setWhisperTargets(const QList<quint64>& clientIds,
+                                   const QList<quint64>& channelIds) {
+    if (!m_core)
+        return;
+    std::vector<uint64_t> clients;
+    clients.reserve(size_t(clientIds.size()));
+    for (quint64 id : clientIds)
+        clients.push_back(uint64_t(id));
+    std::vector<uint64_t> channels;
+    channels.reserve(size_t(channelIds.size()));
+    for (quint64 id : channelIds)
+        channels.push_back(uint64_t(id));
+    if (ts_set_whisper_targets(m_core,
+                               clients.empty() ? nullptr : clients.data(),
+                               uint32_t(clients.size()),
+                               channels.empty() ? nullptr : channels.data(),
+                               uint32_t(channels.size())) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred(QStringLiteral("设置私语目标失败：%1")
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
 }
 
 void FfiBackend::enterChannel(quint64 channelId, const QString& password) {

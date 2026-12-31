@@ -301,6 +301,43 @@ struct UserSetting {
     muted: bool,
 }
 
+/// Whisper (targeted voice) recipients, shared between the FFI layer and the
+/// capture thread. Empty lists mean normal channel voice.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) struct WhisperTargets {
+    pub(crate) clients: Vec<u16>,
+    pub(crate) channels: Vec<u64>,
+}
+
+impl WhisperTargets {
+    pub(crate) fn is_active(&self) -> bool {
+        !self.clients.is_empty() || !self.channels.is_empty()
+    }
+}
+
+/// Build an outgoing voice packet: whisper when targets are configured,
+/// normal channel voice otherwise (also used for the end-of-speech packet).
+pub(crate) fn build_voice_packet(
+    targets: &WhisperTargets,
+    data: &[u8],
+) -> tsproto_packets::packets::OutPacket {
+    if targets.is_active() {
+        OutAudio::new(&AudioData::C2SWhisper {
+            id: 0,
+            codec: CodecType::OpusVoice,
+            channels: targets.channels.clone(),
+            clients: targets.clients.clone(),
+            data,
+        })
+    } else {
+        OutAudio::new(&AudioData::C2S {
+            id: 0,
+            codec: CodecType::OpusVoice,
+            data,
+        })
+    }
+}
+
 /// Messages to the maintenance thread.
 enum EngineMsg {
     /// Replace the device of a side and restart its stream.
@@ -317,6 +354,7 @@ enum EngineMsg {
 pub(crate) struct TalkingChange {
     pub(crate) client_id: u64,
     pub(crate) talking: bool,
+    pub(crate) whispering: bool,
 }
 
 /// Per-user remote VAD state (threshold + hangover).
@@ -329,6 +367,7 @@ struct RemoteVad {
 /// records only state changes.
 struct TalkingTracker {
     states: HashMap<u64, bool>,
+    whispering: HashMap<u64, bool>,
     remote: HashMap<u64, RemoteVad>,
     changes: Vec<TalkingChange>,
 }
@@ -337,17 +376,38 @@ impl TalkingTracker {
     fn new() -> Self {
         Self {
             states: HashMap::new(),
+            whispering: HashMap::new(),
             remote: HashMap::new(),
             changes: Vec::new(),
         }
     }
 
-    fn set(&mut self, client_id: u64, talking: bool) {
-        let prev = self.states.get(&client_id).copied().unwrap_or(false);
-        if prev != talking {
+    fn update(&mut self, client_id: u64, talking: bool, whispering: bool) {
+        let prev_talking = self.states.get(&client_id).copied().unwrap_or(false);
+        let prev_whispering = self.whispering.get(&client_id).copied().unwrap_or(false);
+        if prev_talking != talking || prev_whispering != whispering {
             self.states.insert(client_id, talking);
-            self.changes.push(TalkingChange { client_id, talking });
+            self.whispering.insert(client_id, whispering);
+            self.changes.push(TalkingChange {
+                client_id,
+                talking,
+                whispering,
+            });
         }
+    }
+
+    /// Set the talking flag (own transmit); whispering is only kept while
+    /// talking and is cleared when talking stops.
+    fn set(&mut self, client_id: u64, talking: bool) {
+        let whispering = talking && self.whispering_state(client_id);
+        self.update(client_id, talking, whispering);
+    }
+
+    /// Feed one incoming audio packet's whisper metadata.
+    fn note_whisper_packet(&mut self, client_id: u64, is_whisper: bool, has_payload: bool) {
+        let whispering = has_payload && is_whisper;
+        let talking = self.state(client_id);
+        self.update(client_id, talking, whispering);
     }
 
     /// Feed one mixer pull (~20 ms) of a remote client's decoded audio.
@@ -367,7 +427,7 @@ impl TalkingTracker {
             if vad.below_frames >= VAD_HANGOVER_FRAMES {
                 vad.talking = false;
                 vad.below_frames = 0;
-                self.set(client_id, false);
+                self.update(client_id, false, false);
             }
         }
     }
@@ -376,20 +436,26 @@ impl TalkingTracker {
         self.states.get(&client_id).copied().unwrap_or(false)
     }
 
+    fn whispering_state(&self, client_id: u64) -> bool {
+        self.whispering.get(&client_id).copied().unwrap_or(false)
+    }
+
     fn take_changes(&mut self) -> Vec<TalkingChange> {
         std::mem::take(&mut self.changes)
     }
 
-    /// Clear all VAD state and return the ids that were marked talking.
+    /// Clear all VAD/whisper state and return the ids that were talking or
+    /// whispering.
     fn reset(&mut self) -> Vec<u64> {
         self.changes.clear();
         self.remote.clear();
         let active: Vec<u64> = self
             .states
             .iter()
-            .filter_map(|(&id, &talking)| talking.then_some(id))
+            .filter_map(|(&id, &talking)| (talking || self.whispering_state(id)).then_some(id))
             .collect();
         self.states.clear();
+        self.whispering.clear();
         active
     }
 }
@@ -431,6 +497,8 @@ pub(crate) struct AudioEngineShared {
     notification_volume_bits: AtomicU32,
     /// Per user playback volume/mute, applied to new and existing queues.
     user_settings: Mutex<HashMap<u64, UserSetting>>,
+    /// Outgoing whisper targets (empty = normal channel voice).
+    whisper_targets: Mutex<WhisperTargets>,
     /// Incoming audio mixer, filled by the connection task, drained by the
     /// playback callback.
     pub(crate) handler: Arc<Mutex<AudioHandler<ClientId>>>,
@@ -465,6 +533,14 @@ impl AudioEngineShared {
     fn note_remote_audio(&self, client_id: u64, db: f32) {
         if let Ok(mut talking) = self.talking.lock() {
             talking.remote_audio(client_id, db);
+        }
+    }
+
+    /// Snapshot of the outgoing whisper targets (cloned, cheap).
+    fn whisper_targets_snapshot(&self) -> WhisperTargets {
+        match self.whisper_targets.lock() {
+            Ok(targets) => targets.clone(),
+            Err(_) => WhisperTargets::default(),
         }
     }
 
@@ -799,15 +875,13 @@ impl CaptureState {
         engine.transmitting.store(transmit, Ordering::Relaxed);
         engine.note_own_talking(transmit);
 
+        // Snapshot per frame so a whisper target change applies immediately.
+        let targets = engine.whisper_targets_snapshot();
         if transmit {
             if let Some(encoder) = &mut self.encoder {
                 match encoder.encode_float(frame, &mut self.opus_output) {
                     Ok(len) => {
-                        let packet = OutAudio::new(&AudioData::C2S {
-                            id: 0,
-                            codec: CodecType::OpusVoice,
-                            data: &self.opus_output[..len],
-                        });
+                        let packet = build_voice_packet(&targets, &self.opus_output[..len]);
                         engine.send_audio(packet);
                         self.transmitting = true;
                     }
@@ -817,12 +891,9 @@ impl CaptureState {
         } else if self.transmitting {
             // Signal end of speech with an empty packet (see
             // `tsclientlib::audio` which treats packets with <= 1 data byte
-            // as end of stream).
-            let packet = OutAudio::new(&AudioData::C2S {
-                id: 0,
-                codec: CodecType::OpusVoice,
-                data: &[0],
-            });
+            // as end of stream). When whisper is active it must be sent as a
+            // whisper packet too so whisper recipients stop playing.
+            let packet = build_voice_packet(&targets, &[0]);
             engine.send_audio(packet);
             self.transmitting = false;
         }
@@ -990,6 +1061,7 @@ impl AudioEngine {
             notifications: Arc::new(Mutex::new(NotificationQueue::new())),
             notification_volume_bits: AtomicU32::new(1.0f32.to_bits()),
             user_settings: Mutex::new(HashMap::new()),
+            whisper_targets: Mutex::new(WhisperTargets::default()),
             handler: Arc::new(Mutex::new(AudioHandler::new())),
             host: pick_host(),
             ctrl: Mutex::new(None),
@@ -1034,13 +1106,14 @@ impl AudioEngine {
         }
     }
 
-    /// Clear all playback queues and VAD state (called when a connection ends
-    /// so no stale talkers keep playing or stay marked as talking).
+    /// Clear all playback queues, VAD state and whisper targets (called when a
+    /// connection ends so no stale talkers keep playing or stay marked).
     pub(crate) fn reset_mixer(&self) {
         if let Ok(mut handler) = self.shared.handler.lock() {
             handler.reset();
         }
         let _ = self.reset_talking();
+        self.clear_whisper_targets();
     }
 
     /// Drain the talking state change queue.
@@ -1056,6 +1129,36 @@ impl AudioEngine {
         match self.shared.talking.lock() {
             Ok(talking) => talking.state(client_id),
             Err(_) => false,
+        }
+    }
+
+    /// Current whisper state for one client (false when unknown).
+    pub(crate) fn whispering_state(&self, client_id: u64) -> bool {
+        match self.shared.talking.lock() {
+            Ok(talking) => talking.whispering_state(client_id),
+            Err(_) => false,
+        }
+    }
+
+    /// Record whether an incoming audio packet was a whisper packet with
+    /// payload (plain audio or an end-of-stream packet clears the flag).
+    pub(crate) fn note_incoming_packet(&self, client_id: u64, is_whisper: bool, has_payload: bool) {
+        if let Ok(mut talking) = self.shared.talking.lock() {
+            talking.note_whisper_packet(client_id, is_whisper, has_payload);
+        }
+    }
+
+    /// Replace the outgoing whisper targets (empty lists = normal voice).
+    pub(crate) fn set_whisper_targets(&self, clients: Vec<u16>, channels: Vec<u64>) {
+        if let Ok(mut targets) = self.shared.whisper_targets.lock() {
+            *targets = WhisperTargets { clients, channels };
+        }
+    }
+
+    /// Disable whisper mode (normal channel voice).
+    pub(crate) fn clear_whisper_targets(&self) {
+        if let Ok(mut targets) = self.shared.whisper_targets.lock() {
+            *targets = WhisperTargets::default();
         }
     }
 
@@ -1614,7 +1717,8 @@ mod tests {
             tracker.take_changes(),
             vec![TalkingChange {
                 client_id: 7,
-                talking: true
+                talking: true,
+                whispering: false
             }]
         );
         // Continuous loud levels do not produce more changes.
@@ -1634,7 +1738,8 @@ mod tests {
             tracker.take_changes(),
             vec![TalkingChange {
                 client_id: 7,
-                talking: false
+                talking: false,
+                whispering: false
             }]
         );
 
@@ -1652,7 +1757,8 @@ mod tests {
             tracker.take_changes(),
             vec![TalkingChange {
                 client_id: 7,
-                talking: false
+                talking: false,
+                whispering: false
             }]
         );
     }
@@ -1665,7 +1771,8 @@ mod tests {
             tracker.take_changes(),
             vec![TalkingChange {
                 client_id: 3,
-                talking: true
+                talking: true,
+                whispering: false
             }]
         );
         tracker.set(3, true); // duplicate: no new change
@@ -1676,7 +1783,8 @@ mod tests {
             tracker.take_changes(),
             vec![TalkingChange {
                 client_id: 5,
-                talking: true
+                talking: true,
+                whispering: false
             }]
         );
 
@@ -1686,6 +1794,109 @@ mod tests {
         active.sort_unstable();
         assert_eq!(active, vec![5]);
         assert!(!tracker.state(5));
+        assert!(tracker.take_changes().is_empty());
+    }
+
+    #[test]
+    fn whisper_packet_builder_switches_between_c2s_and_c2s_whisper() {
+        // Empty targets → normal channel voice.
+        let normal = build_voice_packet(&WhisperTargets::default(), &[1, 2, 3]);
+        let parsed = normal.packet().into_audio().unwrap();
+        assert!(matches!(
+            parsed.data(),
+            AudioData::C2S { data, .. } if *data == [1, 2, 3]
+        ));
+
+        // Configured targets → classic C2SWhisper with the target lists.
+        let targets = WhisperTargets {
+            clients: vec![5, 9],
+            channels: vec![2, 7],
+        };
+        let whisper = build_voice_packet(&targets, &[4, 5]);
+        let parsed = whisper.packet().into_audio().unwrap();
+        match parsed.data() {
+            AudioData::C2SWhisper {
+                id,
+                codec,
+                channels,
+                clients,
+                data,
+            } => {
+                assert_eq!(*id, 0);
+                assert_eq!(*codec, CodecType::OpusVoice);
+                assert_eq!(channels, &vec![2, 7]);
+                assert_eq!(clients, &vec![5, 9]);
+                assert_eq!(*data, &[4, 5]);
+            }
+            other => panic!("expected C2SWhisper, got {other:?}"),
+        }
+
+        // The end-of-speech marker must also be a whisper packet.
+        let end = build_voice_packet(&targets, &[0]);
+        let parsed = end.packet().into_audio().unwrap();
+        assert!(matches!(
+            parsed.data(),
+            AudioData::C2SWhisper { data, .. } if *data == [0]
+        ));
+    }
+
+    #[test]
+    fn whisper_state_tracks_incoming_packets_and_resets() {
+        let mut tracker = TalkingTracker::new();
+        assert!(!tracker.whispering_state(7));
+
+        // A whisper packet with payload marks the sender as whispering.
+        tracker.note_whisper_packet(7, true, true);
+        assert!(tracker.whispering_state(7));
+        assert!(!tracker.state(7));
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 7,
+                talking: false,
+                whispering: true
+            }]
+        );
+
+        // VAD then marks them talking while the whisper flag is preserved.
+        tracker.remote_audio(7, -20.0);
+        assert!(tracker.state(7));
+        assert!(tracker.whispering_state(7));
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 7,
+                talking: true,
+                whispering: true
+            }]
+        );
+
+        // A normal (non-whisper) packet clears the whisper flag but not VAD.
+        tracker.note_whisper_packet(7, false, true);
+        assert!(tracker.state(7));
+        assert!(!tracker.whispering_state(7));
+        assert_eq!(
+            tracker.take_changes(),
+            vec![TalkingChange {
+                client_id: 7,
+                talking: true,
+                whispering: false
+            }]
+        );
+
+        // A whisper end-of-stream packet clears the flag without payload.
+        tracker.note_whisper_packet(7, true, true);
+        tracker.take_changes();
+        tracker.note_whisper_packet(7, true, false);
+        assert!(!tracker.whispering_state(7));
+
+        // Reset also returns clients that were only whispering.
+        tracker.note_whisper_packet(8, true, true);
+        tracker.take_changes();
+        let mut active = tracker.reset();
+        active.sort_unstable();
+        assert_eq!(active, vec![7, 8]);
+        assert!(!tracker.whispering_state(8));
         assert!(tracker.take_changes().is_empty());
     }
 }

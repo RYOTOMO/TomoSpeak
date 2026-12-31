@@ -2,6 +2,7 @@
 #include "ui/Theme.h"
 #include <QApplication>
 #include <QDir>
+#include <QFile>
 #include <QFontDatabase>
 #include <QTimer>
 
@@ -10,8 +11,14 @@ int main(int argc, char* argv[]) {
     app.setApplicationName(QStringLiteral("tomospeak"));
     app.setOrganizationName(QStringLiteral("tomospeak"));
 
-    /* 字体：内置 Inter（西文），中文回退 Noto Sans CJK SC */
-    QFontDatabase::addApplicationFont(QStringLiteral("assets/fonts/InterVariable.ttf"));
+    /* 字体：内置 Inter（西文），中文回退 Noto Sans CJK SC。
+     * 优先可执行文件旁的 assets/（Windows 部署），开发时回退源码目录。 */
+    {
+        const QString fontPath = QDir(QCoreApplication::applicationDirPath())
+                                     .absoluteFilePath(QStringLiteral("assets/fonts/InterVariable.ttf"));
+        const QString devPath = QStringLiteral(TOMOSPEAK_SOURCE_DIR "/assets/fonts/InterVariable.ttf");
+        QFontDatabase::addApplicationFont(QFile::exists(fontPath) ? fontPath : devPath);
+    }
     QFont f(QStringLiteral("Inter"));
     f.setFamilies({QStringLiteral("Inter"), QStringLiteral("Noto Sans CJK SC"),
                    QStringLiteral("Microsoft YaHei")});
@@ -39,12 +46,21 @@ int main(int argc, char* argv[]) {
     MainWindow w;
     w.show();
 
-    /* 开发辅助：--screenshot=path 等待渲染后截图退出，用于离屏检查样式 */
+    /* 开发辅助：--screenshot=path 等待渲染后截图退出，用于离屏检查样式。
+     * 若有可见对话框（TOMOSPEAK_DEV_SHOW 打开的弹窗），优先截对话框。 */
     const int shotIdx = args.indexOf(QStringLiteral("--screenshot"));
     if (shotIdx >= 0 && shotIdx + 1 < args.size()) {
         const QString path = args[shotIdx + 1];
         QTimer::singleShot(2000, &app, [&w, path, &app] {
-            w.grab().save(path);
+            QWidget* target = &w;
+            const auto tops = QApplication::topLevelWidgets();
+            for (QWidget* t : tops) {
+                if (t == &w || !t->isVisible())
+                    continue;
+                if (qobject_cast<QDialog*>(t))
+                    target = t; /* 可见对话框优先 */
+            }
+            target->grab().save(path);
             app.quit();
         });
     }

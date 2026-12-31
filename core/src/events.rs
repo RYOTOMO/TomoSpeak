@@ -50,6 +50,7 @@ pub(crate) struct OwnedUser {
     pub output_muted: bool,
     pub away: bool,
     pub talking: bool,
+    pub whispering: bool,
 }
 
 impl PreparedEvent {
@@ -145,6 +146,7 @@ impl Inner {
                 output_muted: u.output_muted,
                 away: u.away,
                 talking: u.talking,
+                whispering: u.whispering,
             })
             .collect();
 
@@ -356,15 +358,15 @@ async fn run_connection(
             }
         }
     }
-    // Clear the talking flag for every client still marked talking, before
-    // the Disconnected event reaches the UI. Then reset the audio engine's
-    // VAD/playback state.
+    // Clear talking/whisper flags for every client still marked active,
+    // before the Disconnected event reaches the UI. Then reset the audio
+    // engine's VAD/playback state and whisper targets.
     if let Some(engine) = inner.audio() {
-        let still_talking = engine.reset_talking();
+        let still_active = engine.reset_talking();
         if let Ok(state) = con.get_state() {
-            for id in still_talking {
+            for id in still_active {
                 let user = match state.clients.get(&ClientId(id as u16)) {
-                    Some(client) => Some(client_to_user(client, false)),
+                    Some(client) => Some(client_to_user(client, false, false)),
                     None if id == own_before_reset => Some(OwnedUser {
                         id,
                         channel_id: 0,
@@ -373,6 +375,7 @@ async fn run_connection(
                         output_muted: false,
                         away: false,
                         talking: false,
+                        whispering: false,
                     }),
                     None => None,
                 };
@@ -420,7 +423,7 @@ fn drain_talking_changes(con: &SyncConnection, inner: &Arc<Inner>) {
     for change in changes {
         let id = change.client_id;
         let user = match state.clients.get(&ClientId(id as u16)) {
-            Some(client) => client_to_user(client, engine.talking_state(id)),
+            Some(client) => client_to_user(client, change.talking, change.whispering),
             None if id == own => OwnedUser {
                 id,
                 channel_id: 0,
@@ -428,7 +431,8 @@ fn drain_talking_changes(con: &SyncConnection, inner: &Arc<Inner>) {
                 input_muted: false,
                 output_muted: false,
                 away: false,
-                talking: engine.talking_state(id),
+                talking: change.talking,
+                whispering: change.whispering,
             },
             None => continue,
         };
@@ -474,9 +478,13 @@ fn handle_stream_item(
         SyncStreamItem::IdentityLevelIncreased => Ok(()),
         // Audio packets: feed them into the shared mixer for playback.
         SyncStreamItem::Audio(packet) => {
-            let sender = match packet.data().data() {
-                tsproto_packets::packets::AudioData::S2C { from, .. }
-                | tsproto_packets::packets::AudioData::S2CWhisper { from, .. } => ClientId(*from),
+            let (sender, is_whisper, has_payload) = match packet.data().data() {
+                tsproto_packets::packets::AudioData::S2C { from, data, .. } => {
+                    (ClientId(*from), false, data.len() > 1)
+                }
+                tsproto_packets::packets::AudioData::S2CWhisper { from, data, .. } => {
+                    (ClientId(*from), true, data.len() > 1)
+                }
                 // `SyncStreamItem::Audio` only carries S2C packets.
                 other => {
                     tracing::debug!(?other, "Ignoring non-S2C audio packet");
@@ -486,6 +494,9 @@ fn handle_stream_item(
             let Some(engine) = inner.audio() else {
                 return Ok(());
             };
+            // Track incoming whisper state for the UI (a normal packet or an
+            // end-of-stream marker clears it).
+            engine.note_incoming_packet(sender.0 as u64, is_whisper, has_payload);
             // Read the user's gain before locking the mixer (lock ordering).
             let gain = engine.gain_for(sender.0 as u64);
             let mut handler = match engine.mixer().lock() {
@@ -678,9 +689,11 @@ fn handle_book_events(
             inner.dispatch(build_channel_list_event(state));
         }
         if batch.user_dirty {
-            inner.dispatch(build_user_list_event(state, |id| {
-                inner.audio().is_some_and(|e| e.talking_state(id))
-            }));
+            inner.dispatch(build_user_list_event(
+                state,
+                |id| inner.audio().is_some_and(|e| e.talking_state(id)),
+                |id| inner.audio().is_some_and(|e| e.whispering_state(id)),
+            ));
         }
     }
     for id in batch.user_updates {
@@ -688,7 +701,10 @@ fn handle_book_events(
             state.clients.get(&id).map(|client| {
                 let groups_changed = sync_user_meta(inner, client);
                 let talking = inner.audio().is_some_and(|e| e.talking_state(id.0 as u64));
-                (client_to_user(client, talking), groups_changed)
+                let whispering = inner
+                    .audio()
+                    .is_some_and(|e| e.whispering_state(id.0 as u64));
+                (client_to_user(client, talking, whispering), groups_changed)
             })
         });
         let Some((user, groups_changed)) = user_info else {
@@ -995,11 +1011,18 @@ fn sort_channels_like_server(channels: &mut [OwnedChannel]) {
     });
 }
 
-fn build_user_list_event(state: &data::Connection, talking: impl Fn(u64) -> bool) -> PreparedEvent {
+fn build_user_list_event(
+    state: &data::Connection,
+    talking: impl Fn(u64) -> bool,
+    whispering: impl Fn(u64) -> bool,
+) -> PreparedEvent {
     let users: Vec<OwnedUser> = state
         .clients
         .values()
-        .map(|client| client_to_user(client, talking(client.id.0 as u64)))
+        .map(|client| {
+            let id = client.id.0 as u64;
+            client_to_user(client, talking(id), whispering(id))
+        })
         .collect();
     PreparedEvent {
         kind: TsEventKind::UserListUpdated,
@@ -1008,7 +1031,7 @@ fn build_user_list_event(state: &data::Connection, talking: impl Fn(u64) -> bool
     }
 }
 
-fn client_to_user(client: &data::Client, talking: bool) -> OwnedUser {
+fn client_to_user(client: &data::Client, talking: bool, whispering: bool) -> OwnedUser {
     OwnedUser {
         id: client.id.0 as u64,
         channel_id: client.channel.0,
@@ -1018,6 +1041,7 @@ fn client_to_user(client: &data::Client, talking: bool) -> OwnedUser {
         // The book stores an away message while the client is away.
         away: client.away_message.is_some(),
         talking,
+        whispering,
     }
 }
 
@@ -1281,7 +1305,7 @@ mod tests {
         assert_eq!(ch2.user_count, 1);
 
         // The user list event: one user with the muted input flag set.
-        let ev = build_user_list_event(&book, |_| false);
+        let ev = build_user_list_event(&book, |_| false, |_| false);
         let users = ev.users.unwrap();
         assert_eq!(users.len(), 1);
         assert_eq!(users[0].nickname, "Tester");

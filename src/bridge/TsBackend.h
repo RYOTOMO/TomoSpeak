@@ -24,6 +24,7 @@ struct TsUserInfo {
     bool outputMuted = false;
     bool away = false;
     bool talking = false;
+    bool whispering = false; /* 正在发送私语/定向语音（M5） */
 };
 struct TsGroupInfo {
     quint64 id = 0;
@@ -92,6 +93,10 @@ public:
     virtual void playNotification(const QString& event) = 0;
     /* 通知音效音量（0..1，M4） */
     virtual void setNotificationVolume(float volume) = 0;
+
+    /* 私语目标（M5）：空列表 = 普通频道语音；clientIds 与 channelIds 可同时使用 */
+    virtual void setWhisperTargets(const QList<quint64>& clientIds,
+                                   const QList<quint64>& channelIds) = 0;
 
 public slots:
     virtual void enterChannel(quint64 channelId, const QString& password = QString()) = 0;

@@ -99,6 +99,7 @@ pub struct TsUser {
     pub output_muted: bool,
     pub away: bool,
     pub talking: bool,
+    pub whispering: bool,
 }
 
 /// Mirrors `TsEvent`.
@@ -810,6 +811,88 @@ pub unsafe extern "C" fn ts_set_ptt_pressed(core: *mut TsCore, pressed: bool) {
         if let Some(engine) = core.inner.audio() {
             engine.set_ptt_pressed(pressed);
         }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FFI: whisper / targeted voice (M5)
+// ---------------------------------------------------------------------------
+
+/// Configure whisper (targeted voice) recipients. Lists are copied and
+/// deduplicated; NULL pointers with a zero count are treated as empty.
+/// Passing no targets at all clears whisper mode.
+///
+/// # Safety
+/// `client_ids`/`channel_ids` must be valid for their counts (or NULL when
+/// the count is 0).
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_whisper_targets(
+    core: *mut TsCore,
+    client_ids: *const u64,
+    client_count: u32,
+    channel_ids: *const u64,
+    channel_count: u32,
+) -> c_int {
+    let Some(core) = core.as_ref() else {
+        return err_no_core();
+    };
+    if client_count > 0 && client_ids.is_null() {
+        core.inner
+            .set_last_error("client_ids must not be NULL when client_count > 0");
+        return 1;
+    }
+    if channel_count > 0 && channel_ids.is_null() {
+        core.inner
+            .set_last_error("channel_ids must not be NULL when channel_count > 0");
+        return 1;
+    }
+    if client_count > 255 || channel_count > 255 {
+        core.inner
+            .set_last_error("at most 255 whisper targets per kind are supported");
+        return 1;
+    }
+    let raw_clients: &[u64] = if client_count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(client_ids, client_count as usize)
+    };
+    let raw_channels: &[u64] = if channel_count == 0 {
+        &[]
+    } else {
+        std::slice::from_raw_parts(channel_ids, channel_count as usize)
+    };
+
+    let mut clients: Vec<u16> = Vec::with_capacity(raw_clients.len());
+    for &id in raw_clients {
+        match u16::try_from(id) {
+            Ok(id) if id != 0 => clients.push(id),
+            _ => {
+                core.inner
+                    .set_last_error(format!("invalid whisper client id {id}"));
+                return 1;
+            }
+        }
+    }
+    clients.sort_unstable();
+    clients.dedup();
+
+    let mut channels: Vec<u64> = Vec::with_capacity(raw_channels.len());
+    for &id in raw_channels {
+        if id == 0 {
+            core.inner.set_last_error("invalid whisper channel id 0");
+            return 1;
+        }
+        channels.push(id);
+    }
+    channels.sort_unstable();
+    channels.dedup();
+
+    match core.inner.audio() {
+        Some(engine) => {
+            engine.set_whisper_targets(clients, channels);
+            0
+        }
+        None => err_no_core(),
     }
 }
 
