@@ -91,12 +91,19 @@ $exe = if ($gen -eq "Ninja") { Join-Path $BuildDir "tomospeak.exe" }
        else { Join-Path $BuildDir "Release\tomospeak.exe" }
 if (-not (Test-Path $exe)) { throw "build output not found: $exe" }
 
+# Rebuild the output dir from scratch: windeployqt deploys style plugins into
+# a "styles\" subfolder which would otherwise collide with our theme folder.
+if (Test-Path $OutDir) { Remove-Item -Recurse -Force $OutDir }
 New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
 Copy-Item $exe (Join-Path $OutDir "Tomospeak.exe") -Force
 & (Join-Path $QtBin "windeployqt.exe") "--no-translations" (Join-Path $OutDir "Tomospeak.exe")
 if ($LASTEXITCODE -ne 0) { throw "windeployqt failed" }
-Copy-Item -Recurse -Force (Join-Path $RepoRoot "styles") (Join-Path $OutDir "styles")
-Copy-Item -Recurse -Force (Join-Path $RepoRoot "assets") (Join-Path $OutDir "assets")
+# Copy the CONTENTS of styles/assets into the top level (styles\ already
+# exists at this point, holding windeployqt's style plugin dll)
+New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "styles") | Out-Null
+Copy-Item -Recurse -Force (Join-Path $RepoRoot "styles\*") (Join-Path $OutDir "styles")
+New-Item -ItemType Directory -Force -Path (Join-Path $OutDir "assets") | Out-Null
+Copy-Item -Recurse -Force (Join-Path $RepoRoot "assets\*") (Join-Path $OutDir "assets")
 
 Write-Host ""
 Write-Host "Build OK: $OutDir\Tomospeak.exe"

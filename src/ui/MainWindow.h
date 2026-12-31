@@ -34,6 +34,7 @@ protected:
     void keyReleaseEvent(QKeyEvent*) override;
     void changeEvent(QEvent*) override;
     void resizeEvent(QResizeEvent*) override;
+    bool eventFilter(QObject*, QEvent*) override;
 
 private:
     /* --- 持久化 --- */
@@ -101,6 +102,7 @@ private:
     QPushButton* m_connectBtn = nullptr;
     QPushButton* m_serverNameBtn = nullptr;
     QList<ServerEntry> m_history;
+    QPointer<QDialog> m_historyPop;
     QSettings m_settings;
 
     /* 侧边栏 */
@@ -118,6 +120,7 @@ private:
     QPushButton* m_spkToggle = nullptr;
     QComboBox* m_sideInDev = nullptr;
     QComboBox* m_sideOutDev = nullptr;
+    QGridLayout* m_topRowGrid = nullptr;
     bool m_collapsed = false;
 
     /* 频道区 */

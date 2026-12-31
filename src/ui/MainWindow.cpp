@@ -15,6 +15,7 @@
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
 #include <QJsonDocument>
@@ -442,6 +443,8 @@ void MainWindow::buildTopBar() {
     m_addressInput->setObjectName(QStringLiteral("AddressInput"));
     m_addressInput->setPlaceholderText(QStringLiteral("输入服务器地址，如 ts.example.com:9987"));
     m_addressInput->setClearButtonEnabled(true);
+    /* 空地址框点击/聚焦时自动弹出连接历史（常见登录框行为） */
+    m_addressInput->installEventFilter(this);
     connect(m_addressInput, &QLineEdit::returnPressed, this, &MainWindow::onConnectClicked);
 
     m_connectBtn = new QPushButton(QStringLiteral("连接"), this);
@@ -469,10 +472,11 @@ void MainWindow::onConnectClicked() {
 }
 
 void MainWindow::showHistoryPopup() {
-    if (m_history.isEmpty())
+    if (m_history.isEmpty() || m_historyPop)
         return;
     auto* pop = new QDialog(this, Qt::Popup | Qt::FramelessWindowHint);
     pop->setAttribute(Qt::WA_DeleteOnClose);
+    m_historyPop = pop;
     auto* lay = new QVBoxLayout(pop);
     lay->setContentsMargins(6, 6, 6, 6);
     auto* list = new QListWidget(pop);
@@ -765,7 +769,8 @@ void MainWindow::buildSidebar() {
     m_collapseBtn->setCursor(Qt::PointingHandCursor);
     m_collapseBtn->setText(QStringLiteral("«"));
 
-    /* 右上角：聚合原版多级菜单与设置页的入口 */
+    /* 右上角：聚合原版多级菜单与设置页的入口。
+     * 展开态：gear 在右上角；折叠态：gear 移到展开按钮正下方。 */
     m_settingsBtn = new QPushButton(m_sidebar);
     m_settingsBtn->setObjectName(QStringLiteral("SettingsButton"));
     m_settingsBtn->setFixedSize(36, 28);
@@ -776,12 +781,12 @@ void MainWindow::buildSidebar() {
             [this] { showSettingsMenu(); });
 
     auto* topRow = new QWidget(m_sidebar);
-    auto* topRowLay = new QHBoxLayout(topRow);
-    topRowLay->setContentsMargins(0, 0, 0, 0);
-    topRowLay->setSpacing(4);
-    topRowLay->addWidget(m_collapseBtn);
-    topRowLay->addStretch(1);
-    topRowLay->addWidget(m_settingsBtn);
+    m_topRowGrid = new QGridLayout(topRow);
+    m_topRowGrid->setContentsMargins(0, 0, 0, 0);
+    m_topRowGrid->setSpacing(4);
+    m_topRowGrid->addWidget(m_collapseBtn, 0, 0);
+    m_topRowGrid->addWidget(m_settingsBtn, 0, 2);
+    m_topRowGrid->setColumnStretch(1, 1);
     lay->addWidget(topRow);
     connect(m_collapseBtn, &QPushButton::clicked, this, &MainWindow::toggleSidebar);
 
@@ -860,6 +865,14 @@ void MainWindow::toggleSidebar() {
     m_sideInDev->setVisible(!m_collapsed);
     m_sideOutDev->setVisible(!m_collapsed);
     m_sidebar->setFixedWidth(m_collapsed ? 64 : 300);
+    /* 折叠态：设置按钮排在展开按钮正下方，头像列随之整体下移 */
+    m_topRowGrid->removeWidget(m_settingsBtn);
+    if (m_collapsed) {
+        m_topRowGrid->addWidget(m_settingsBtn, 1, 0);
+    } else {
+        m_topRowGrid->addWidget(m_settingsBtn, 0, 2);
+    }
+    m_settingsBtn->setVisible(true);
 }
 
 QWidget* MainWindow::makeUserRow(const TsUserInfo& u) {
@@ -2058,8 +2071,19 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     QMainWindow::closeEvent(e);
 }
 
-/* 按键说话：开启后按住 F8 才发送（仍受音量门限制） */
-void MainWindow::keyPressEvent(QKeyEvent* e) {
+bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
+    if (obj == m_addressInput && !m_historyPop &&
+        (e->type() == QEvent::MouseButtonPress || e->type() == QEvent::FocusIn)) {
+        /* 空地址框获得焦点/点击 → 弹出连接历史（延迟到事件处理完后） */
+        if (m_addressInput->text().trimmed().isEmpty() && !m_history.isEmpty() &&
+            !m_backend->isConnected()) {
+            QTimer::singleShot(0, this, &MainWindow::showHistoryPopup);
+        }
+    }
+    return QMainWindow::eventFilter(obj, e);
+}
+
+/* 按键说话：开启后按住 F8 才发送（仍受音量门限制） */void MainWindow::keyPressEvent(QKeyEvent* e) {
     if (e->key() == Qt::Key_F8 && m_pttBtn && m_pttBtn->isChecked()) {
         if (!e->isAutoRepeat() && !m_pttPressed) {
             m_pttPressed = true;

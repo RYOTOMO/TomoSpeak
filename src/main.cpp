@@ -25,10 +25,11 @@ int main(int argc, char* argv[]) {
     f.setPixelSize(13);
     app.setFont(f);
 
-    /* 样式目录：优先找可执行文件旁的，开发时回退到源码目录 */
+    /* 样式目录：优先找可执行文件旁的（需含 app.qss.template，防止
+     * windeployqt 的 styles\ 插件目录撞名后误判），开发时回退到源码目录 */
     QString stylesDir = QDir(QCoreApplication::applicationDirPath())
                             .absoluteFilePath(QStringLiteral("styles"));
-    if (!QDir(stylesDir).exists())
+    if (!QFile::exists(stylesDir + QStringLiteral("/app.qss.template")))
         stylesDir = QStringLiteral(TOMOSPEAK_SOURCE_DIR "/styles");
     app.setProperty("tomospeak/stylesDir", stylesDir);
     Theme::instance().load(stylesDir);
