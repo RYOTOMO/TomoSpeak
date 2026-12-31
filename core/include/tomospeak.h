@@ -37,6 +37,11 @@ typedef enum {
     TsEvent_PokeReceived,        /* text = poke message                   */
     TsEvent_MicLevel,            /* level = current input level (0..1)    */
     TsEvent_Error,               /* text = error description              */
+    TsEvent_UserGroups,          /* text = '\n'-separated "id\tname" lines of
+                                  * the user's server groups;
+                                  * target_id = user id                   */
+    TsEvent_UserPermissions,     /* text = '\n'-separated permission rows;
+                                  * target_id = user id                   */
 } TsEventKind;
 
 typedef struct TsChannel {
@@ -90,12 +95,21 @@ void ts_set_input_mute(TsCore* core, bool muted);
 void ts_set_output_mute(TsCore* core, bool muted);
 void ts_set_away(TsCore* core, bool away);
 int  ts_set_nickname(TsCore* core, const char* nickname);
-int  ts_set_client_description(TsCore* core, const char* description);
+/* Set the client description ("about" text). client_id 0 means our own
+ * client; a non-zero id targets another client (server may deny). */
+int  ts_set_client_description(TsCore* core, uint64_t client_id,
+                               const char* description);
 
 /* Channels --------------------------------------------------------------*/
-int ts_enter_channel(TsCore* core, uint64_t channel_id);
+/* Move into a channel. password: NULL or empty when the channel has none.
+ * Returns 0 once the move was requested; failures arrive asynchronously as
+ * TsEvent_Error. */
+int ts_enter_channel(TsCore* core, uint64_t channel_id, const char* password);
 int ts_create_channel(TsCore* core, const char* name, uint64_t parent_id);
-int ts_edit_channel(TsCore* core, uint64_t channel_id, const char* name);
+/* Edit a channel. name/topic/password: NULL = leave unchanged; an empty
+ * password clears the channel password. */
+int ts_edit_channel(TsCore* core, uint64_t channel_id, const char* name,
+                    const char* topic, const char* password);
 int ts_delete_channel(TsCore* core, uint64_t channel_id);
 
 /* Interaction with other users ------------------------------------------*/
@@ -128,6 +142,53 @@ void ts_set_gate_threshold_db(TsCore* core, float db);
 /* Push-to-talk: while enabled transmit only while pressed. */
 void ts_set_ptt_enabled(TsCore* core, bool enabled);
 void ts_set_ptt_pressed(TsCore* core, bool pressed);
+
+/* Groups & permissions (M3) ----------------------------------------------*/
+/* Server/channel group list as '\n'-separated "id\tname" lines, valid until
+ * the next call on the same core. Empty while unknown (fetched automatically
+ * after connecting; needs the corresponding server permission). */
+const char* ts_server_groups(TsCore* core);
+const char* ts_channel_groups(TsCore* core);
+/* The server groups of one user ("id\tname" lines) and the user's channel
+ * group ("id\tname" or empty), cached from the server's client view. */
+const char* ts_user_server_groups(TsCore* core, uint64_t client_id);
+const char* ts_user_channel_group(TsCore* core, uint64_t client_id);
+/* Add/remove a server group from a user, or set the user's channel group
+ * (for the channel the user is currently in). The core resolves the client
+ * database id itself. */
+int ts_set_user_server_group(TsCore* core, uint64_t client_id,
+                             uint64_t group_id, bool add);
+int ts_set_user_channel_group(TsCore* core, uint64_t client_id,
+                              uint64_t group_id);
+/* Ask the server for a user's explicit permissions. The answer arrives
+ * asynchronously as TsEvent_UserPermissions (target_id = client id,
+ * text = '\n'-separated "name = value" rows). */
+int ts_request_user_permissions(TsCore* core, uint64_t client_id);
+
+/* Identities (M3) ---------------------------------------------------------*/
+/* Identities are stored in "<dir>/identities.json" (mode 0600); the default
+ * dir is $XDG_CONFIG_HOME/tomospeak or ~/.config/tomospeak. The active
+ * identity is used for every ts_connect and updated on the server's request
+ * (identity level). NULL-safe: all functions tolerate a NULL core. */
+/* Override the storage dir before the first connect. NULL restores the
+ * default. Returns 0 on success. */
+int ts_identity_set_dir(TsCore* core, const char* dir);
+/* '\n'-separated identity names, valid until the next call on the same
+ * core. Never empty: a fresh store starts with one identity "default". */
+const char* ts_identities(TsCore* core);
+/* Name of the active identity ("" when unknown). */
+const char* ts_identity_active(TsCore* core);
+/* TeamSpeak unique id (base64 public key) of an identity, for display.
+ * Valid until the next identity call. Empty when the name is unknown. */
+const char* ts_identity_uid(TsCore* core, const char* name);
+/* Switch the active identity (takes effect on the next connect). */
+int ts_identity_select(TsCore* core, const char* name);
+/* Generate and persist a new identity, selecting it. Empty name is an
+ * error; an existing name is rejected. */
+int ts_identity_create(TsCore* core, const char* name);
+/* Delete an identity by name. The last remaining identity cannot be
+ * deleted. */
+int ts_identity_delete(TsCore* core, const char* name);
 
 /* Queries ---------------------------------------------------------------*/
 /* Own client id (0 while unknown / not connected). */

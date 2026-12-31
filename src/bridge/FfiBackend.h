@@ -39,9 +39,21 @@ public:
     quint64 currentChannel() const override { return m_currentChannel; }
     quint64 selfId() const override { return m_selfId; }
 
-    void enterChannel(quint64 channelId) override;
+    QList<TsGroupInfo> serverGroups() const override;
+    QList<TsGroupInfo> channelGroups() const override;
+    QList<TsGroupInfo> userServerGroups(quint64 clientId) const override;
+    TsGroupInfo userChannelGroup(quint64 clientId) const override;
+
+    QStringList identities() const override;
+    QString activeIdentity() const override;
+    QString identityUid(const QString& name) override;
+    void selectIdentity(const QString& name) override;
+    void createIdentity(const QString& name) override;
+    void deleteIdentity(const QString& name) override;
+
+    void enterChannel(quint64 channelId, const QString& password = QString()) override;
     void sendChannelMessage(const QString& text) override; /* 已弃用，仅占位 */
-    void sendPrivateMessage(quint64 clientId, const QString& text);
+    void setClientDescription(quint64 clientId, const QString& text) override;
     void poke(quint64 clientId) override;
     void setUserVolume(quint64 clientId, float db) override;
     void muteUser(quint64 clientId, bool muted) override;
@@ -49,6 +61,11 @@ public:
     void banUser(quint64 clientId, const QString& reason) override;
     void createChannel(const QString& name, quint64 parentId) override;
     void deleteChannel(quint64 channelId) override;
+    void editChannel(quint64 channelId, const QString& name,
+                     const QString& topic, const QString& password) override;
+    void setUserServerGroup(quint64 clientId, quint64 groupId, bool add) override;
+    void setUserChannelGroup(quint64 clientId, quint64 groupId) override;
+    void requestUserPermissions(quint64 clientId) override;
 
 private:
     struct Pending {

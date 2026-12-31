@@ -15,6 +15,7 @@
 #include <QStackedWidget>
 #include <QScrollArea>
 #include <QSettings>
+#include <QSet>
 #include <QVBoxLayout>
 
 class MainWindow : public QMainWindow {
@@ -65,7 +66,12 @@ private:
     void rebuildAvatarRail();
     void showUserContextMenu(QWidget* parent, const TsUserInfo& u);
     void showChannelContextMenu(QWidget* parent, const TsChannelInfo& c);
+    void showEditChannelDialog(const TsChannelInfo& c);
+    void showServerGroupDialog(const TsUserInfo& u);
+    void showChannelGroupDialog(const TsUserInfo& u);
+    void showPermissionsDialog(const TsUserInfo& u);
     void showIdentityPopover();
+    void refreshIdentities();
     void toast(const QString& text);
 
     TsBackend* m_backend = nullptr;
@@ -121,6 +127,9 @@ private:
     QLineEdit* m_nickEdit = nullptr;
     QCheckBox* m_awayCheck = nullptr;
     QPushButton* m_themeBtn = nullptr;
+    QComboBox* m_identityCombo = nullptr;
+    QLabel* m_uidLabel = nullptr;
+    QSet<quint64> m_mutedUsers;
 
     /* 设置 */
     QDialog* m_settingsDialog = nullptr;

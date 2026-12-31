@@ -52,6 +52,35 @@ MockBackend::MockBackend(QObject* parent) : TsBackend(parent) {
     m_outputDevices = {QStringLiteral("默认输出 (DualSense Wireless Controller)"),
                        QStringLiteral("耳机 (WH-1000XM5)"),
                        QStringLiteral("显示器音箱 (HDMI)")};
+
+    /* M3 假数据：组与身份 */
+    auto makeGroup = [](quint64 id, const QString& name) {
+        TsGroupInfo g;
+        g.id = id;
+        g.name = name;
+        return g;
+    };
+    m_serverGroups << makeGroup(1, QStringLiteral("普通成员"))
+                   << makeGroup(2, QStringLiteral("版主"))
+                   << makeGroup(3, QStringLiteral("服务器管理员"))
+                   << makeGroup(4, QStringLiteral("访客"))
+                   << makeGroup(5, QStringLiteral("音乐电台 DJ"));
+    m_channelGroups << makeGroup(6, QStringLiteral("频道管理员"))
+                    << makeGroup(7, QStringLiteral("频道操作员"))
+                    << makeGroup(8, QStringLiteral("访客"));
+    for (const TsUserInfo& u : m_users) {
+        if (u.id == m_selfId) {
+            m_userServerGroups[u.id] = {1, 3};
+            m_userChannelGroup[u.id] = 6;
+        } else {
+            m_userServerGroups[u.id] = {1};
+            m_userChannelGroup[u.id] = 8;
+        }
+    }
+    m_identities = {QStringLiteral("主身份"), QStringLiteral("小号")};
+    m_activeIdentity = QStringLiteral("主身份");
+    m_identityUids[QStringLiteral("主身份")] = QStringLiteral("uA0U7t4PBxdJ5TLnarsOHQh4/tY=");
+    m_identityUids[QStringLiteral("小号")] = QStringLiteral("ZGVtbz09PQ==fakeuidfakeuid=");
 }
 
 MockBackend::~MockBackend() = default;
@@ -148,7 +177,8 @@ void MockBackend::setNickname(const QString& nickname) {
     }
 }
 
-void MockBackend::enterChannel(quint64 channelId) {
+void MockBackend::enterChannel(quint64 channelId, const QString& password) {
+    Q_UNUSED(password);
     bool found = false;
     for (auto& c : m_channels) {
         const bool was = c.userCount;
@@ -215,4 +245,99 @@ void MockBackend::deleteChannel(quint64 channelId) {
             return;
         }
     }
+}
+
+void MockBackend::setClientDescription(quint64 clientId, const QString& text) {
+    Q_UNUSED(clientId);
+    Q_UNUSED(text);
+}
+
+void MockBackend::editChannel(quint64 channelId, const QString& name,
+                              const QString& topic, const QString& password) {
+    for (auto& c : m_channels) {
+        if (c.id != channelId)
+            continue;
+        if (!name.isNull() && !name.isEmpty())
+            c.name = name;
+        Q_UNUSED(topic);
+        if (!password.isNull())
+            c.hasPassword = !password.isEmpty();
+        emit channelListUpdated();
+        return;
+    }
+}
+
+QList<TsGroupInfo> MockBackend::userServerGroups(quint64 clientId) const {
+    QList<TsGroupInfo> out;
+    for (quint64 id : m_userServerGroups.value(clientId))
+        for (const TsGroupInfo& g : m_serverGroups)
+            if (g.id == id)
+                out << g;
+    return out;
+}
+
+TsGroupInfo MockBackend::userChannelGroup(quint64 clientId) const {
+    const quint64 id = m_userChannelGroup.value(clientId, 0);
+    for (const TsGroupInfo& g : m_channelGroups)
+        if (g.id == id)
+            return g;
+    return TsGroupInfo{};
+}
+
+void MockBackend::setUserServerGroup(quint64 clientId, quint64 groupId, bool add) {
+    QList<quint64>& list = m_userServerGroups[clientId];
+    if (add) {
+        if (!list.contains(groupId))
+            list << groupId;
+    } else {
+        list.removeAll(groupId);
+    }
+    emit userGroupsUpdated(clientId);
+}
+
+void MockBackend::setUserChannelGroup(quint64 clientId, quint64 groupId) {
+    m_userChannelGroup[clientId] = groupId;
+    emit userGroupsUpdated(clientId);
+}
+
+void MockBackend::requestUserPermissions(quint64 clientId) {
+    QStringList rows;
+    if (clientId == m_selfId) {
+        rows << QStringLiteral("b_client_info_create = 100")
+             << QStringLiteral("b_client_channel_textmessage_send = 75")
+             << QStringLiteral("i_client_needed_serverquery_view_power = 75 (skip)")
+             << QStringLiteral("b_virtualserver_info_view = 100")
+             << QStringLiteral("b_client_modify_description = 75");
+    }
+    emit userPermissionsReceived(clientId, rows);
+}
+
+QString MockBackend::identityUid(const QString& name) {
+    return m_identityUids.value(name);
+}
+
+void MockBackend::selectIdentity(const QString& name) {
+    if (!m_identities.contains(name))
+        return;
+    m_activeIdentity = name;
+    emit identitiesUpdated();
+}
+
+void MockBackend::createIdentity(const QString& name) {
+    if (name.isEmpty() || m_identities.contains(name))
+        return;
+    m_identities << name;
+    m_activeIdentity = name;
+    m_identityUids[name] = QStringLiteral("bmV3aWRlbnRpdHlmYWtldWlkZmFrZQ==");
+    emit identitiesUpdated();
+}
+
+void MockBackend::deleteIdentity(const QString& name) {
+    if (m_identities.size() <= 1 || !m_identities.contains(name))
+        return;
+    m_identities.removeAll(name);
+    m_identityUids.remove(name);
+    if (m_activeIdentity == name)
+        m_activeIdentity = m_identities.first();
+    emit identitiesUpdated();
 }

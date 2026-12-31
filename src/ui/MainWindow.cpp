@@ -8,7 +8,10 @@
 #endif
 #include <QApplication>
 #include <QCloseEvent>
+#include <QDialogButtonBox>
 #include <QEvent>
+#include <QFormLayout>
+#include <QInputDialog>
 #include <QKeyEvent>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -493,8 +496,18 @@ QPushButton* MainWindow::makeChannelChip(const TsChannelInfo& c) {
     chip->setToolTip(c.hasPassword ? QStringLiteral("需要密码") : c.name);
     chip->setChecked(c.id == m_backend->currentChannel());
     connect(chip, &QPushButton::clicked, this, [this, c] {
-        if (c.id != m_backend->currentChannel())
-            m_backend->enterChannel(c.id);
+        if (c.id != m_backend->currentChannel()) {
+            QString password;
+            if (c.hasPassword) {
+                bool ok = false;
+                password = QInputDialog::getText(this, QStringLiteral("需要密码"),
+                                                 QStringLiteral("频道「%1」的密码：").arg(c.name),
+                                                 QLineEdit::Password, QString(), &ok);
+                if (!ok)
+                    return;
+            }
+            m_backend->enterChannel(c.id, password);
+        }
         /* 有子频道就展开到第二行 */
         bool hasChildren = false;
         for (const auto& ch : m_backend->channels())
@@ -551,13 +564,78 @@ void MainWindow::showChannelContextMenu(QWidget* parent, const TsChannelInfo& c)
     };
     stub(QStringLiteral("打开文件浏览器"));
     stub(QStringLiteral("设置 3D 音效"));
-    stub(QStringLiteral("编辑频道"));
-    stub(QStringLiteral("删除频道"));
     menu.addSeparator();
-    stub(QStringLiteral("创建子频道"));
-    stub(QStringLiteral("创建频道"));
+    connect(menu.addAction(QStringLiteral("编辑频道")), &QAction::triggered, this,
+            [this, c] { showEditChannelDialog(c); });
+    connect(menu.addAction(QStringLiteral("删除频道")), &QAction::triggered, this, [this, c] {
+        if (QMessageBox::question(this, QStringLiteral("删除频道"),
+                                  QStringLiteral("确定删除频道「%1」？此操作无法撤销。").arg(c.name))
+            != QMessageBox::Yes)
+            return;
+        m_backend->deleteChannel(c.id);
+    });
+    menu.addSeparator();
+    connect(menu.addAction(QStringLiteral("创建子频道")), &QAction::triggered, this, [this, c] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(
+            this, QStringLiteral("创建子频道"),
+            QStringLiteral("在「%1」下创建子频道，名称：").arg(c.name), QLineEdit::Normal,
+            QString(), &ok);
+        if (ok && !name.trimmed().isEmpty())
+            m_backend->createChannel(name.trimmed(), c.id);
+    });
+    connect(menu.addAction(QStringLiteral("创建频道")), &QAction::triggered, this, [this] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("创建频道"),
+                                                   QStringLiteral("频道名称："), QLineEdit::Normal,
+                                                   QString(), &ok);
+        if (ok && !name.trimmed().isEmpty())
+            m_backend->createChannel(name.trimmed(), 0);
+    });
     menu.exec(parent->mapToGlobal(parent->rect().center()));
-    Q_UNUSED(c);
+}
+
+void MainWindow::showEditChannelDialog(const TsChannelInfo& c) {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("编辑频道 - %1").arg(c.name));
+    auto* form = new QFormLayout;
+    auto* nameEdit = new QLineEdit(c.name, &dlg);
+    form->addRow(QStringLiteral("名称"), nameEdit);
+    auto* topicEdit = new QLineEdit(&dlg);
+    topicEdit->setPlaceholderText(QStringLiteral("留空 = 不修改"));
+    form->addRow(QStringLiteral("主题"), topicEdit);
+    auto* pwEdit = new QLineEdit(&dlg);
+    pwEdit->setEchoMode(QLineEdit::Password);
+    pwEdit->setPlaceholderText(QStringLiteral("留空 = 不修改"));
+    form->addRow(QStringLiteral("密码"), pwEdit);
+    auto* clearPw = new QCheckBox(QStringLiteral("清除密码"), &dlg);
+    clearPw->setObjectName(QStringLiteral("DspCheck"));
+    form->addRow(QString(), clearPw);
+
+    auto* buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addLayout(form);
+    lay->addWidget(buttons);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    const QString name = nameEdit->text().trimmed();
+    const QString topic = topicEdit->text().trimmed();
+    QString password;
+    if (clearPw->isChecked()) {
+        /* 非空但内容为空 = 清除密码（与"未修改"的 null 区分） */
+        password = QStringLiteral("");
+    } else if (!pwEdit->text().isEmpty()) {
+        password = pwEdit->text();
+    }
+    m_backend->editChannel(c.id,
+                           name.isEmpty() ? QString() : name,
+                           topic.isEmpty() ? QString() : topic,
+                           password.isNull() ? QString() : password);
 }
 
 /* ---------------- 侧边栏 ---------------- */
@@ -763,6 +841,9 @@ void MainWindow::rebuildAvatarRail() {
 }
 
 void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
+    const quint64 selfId = m_backend->selfId();
+    const bool isSelf = (u.id == selfId);
+
     QMenu menu(this);
     menu.setObjectName(QStringLiteral("TsMenu"));
     auto stub = [&menu](const QString& text) {
@@ -770,25 +851,180 @@ void MainWindow::showUserContextMenu(QWidget* parent, const TsUserInfo& u) {
         a->setEnabled(false);
         return a;
     };
-    stub(QStringLiteral("开始文字聊天"));
-    stub(QStringLiteral("戳一下")); /* 已外置到行内按钮，此处保留入口 */
+    stub(QStringLiteral("开始文字聊天")); /* 私聊延后 */
+    if (!isSelf)
+        connect(menu.addAction(QStringLiteral("戳一下")), &QAction::triggered, this,
+                [this, u] { m_backend->poke(u.id); });
     stub(QStringLiteral("调整音量")); /* 已外置到行内滑条 */
-    stub(QStringLiteral("修改简介"));
+    connect(menu.addAction(QStringLiteral("修改简介")), &QAction::triggered, this, [this, u] {
+        bool ok = false;
+        const QString text = QInputDialog::getText(
+            this, QStringLiteral("修改简介"),
+            QStringLiteral("%1 的简介（服务器可见）：").arg(u.nickname), QLineEdit::Normal,
+            QString(), &ok);
+        if (ok)
+            m_backend->setClientDescription(u.id, text);
+    });
     stub(QStringLiteral("优先发言人"));
     menu.addSeparator();
     stub(QStringLiteral("加为好友"));
     stub(QStringLiteral("加入屏蔽列表"));
     menu.addSeparator();
-    stub(QStringLiteral("设置服务器组"));
-    stub(QStringLiteral("设置频道组"));
-    stub(QStringLiteral("权限"));
+    connect(menu.addAction(QStringLiteral("设置服务器组")), &QAction::triggered, this,
+            [this, u] { showServerGroupDialog(u); });
+    connect(menu.addAction(QStringLiteral("设置频道组")), &QAction::triggered, this,
+            [this, u] { showChannelGroupDialog(u); });
+    connect(menu.addAction(QStringLiteral("权限")), &QAction::triggered, this,
+            [this, u] { showPermissionsDialog(u); });
     menu.addSeparator();
-    stub(QStringLiteral("将此用户踢出服务器"));
-    stub(QStringLiteral("封禁用户"));
-    stub(QStringLiteral("静音此用户"));
+    if (!isSelf) {
+        connect(menu.addAction(QStringLiteral("将此用户踢出服务器")), &QAction::triggered, this,
+                [this, u] {
+                    bool ok = false;
+                    const QString reason = QInputDialog::getText(
+                        this, QStringLiteral("踢出用户"),
+                        QStringLiteral("踢出 %1 的原因（可选）：").arg(u.nickname),
+                        QLineEdit::Normal, QString(), &ok);
+                    if (!ok)
+                        return;
+                    if (QMessageBox::question(this, QStringLiteral("确认踢出"),
+                                              QStringLiteral("确定将 %1 踢出服务器？").arg(u.nickname))
+                        != QMessageBox::Yes)
+                        return;
+                    m_backend->kickUser(u.id, reason);
+                });
+        connect(menu.addAction(QStringLiteral("封禁用户")), &QAction::triggered, this, [this, u] {
+            bool ok = false;
+            const QString reason = QInputDialog::getText(
+                this, QStringLiteral("封禁用户"),
+                QStringLiteral("封禁 %1 的原因（可选）：").arg(u.nickname), QLineEdit::Normal,
+                QString(), &ok);
+            if (!ok)
+                return;
+            if (QMessageBox::question(this, QStringLiteral("确认封禁"),
+                                      QStringLiteral("确定封禁 %1（永久）？").arg(u.nickname))
+                != QMessageBox::Yes)
+                return;
+            m_backend->banUser(u.id, reason);
+        });
+    }
+    auto* muteAct = menu.addAction(QStringLiteral("静音此用户（本地）"));
+    muteAct->setCheckable(true);
+    muteAct->setChecked(m_mutedUsers.contains(u.id));
+    connect(muteAct, &QAction::toggled, this, [this, u](bool on) {
+        if (on)
+            m_mutedUsers.insert(u.id);
+        else
+            m_mutedUsers.remove(u.id);
+        m_backend->muteUser(u.id, on);
+    });
     stub(QStringLiteral("客户端连接信息"));
     menu.exec(parent->mapToGlobal(QPoint(parent->width() + 2, parent->rect().center().y() - menu.sizeHint().height() / 2)));
-    Q_UNUSED(u);
+}
+
+/* 组管理（M3）：复选列表，确定后按差异逐个下发 */
+void MainWindow::showServerGroupDialog(const TsUserInfo& u) {
+    const QList<TsGroupInfo> groups = m_backend->serverGroups();
+    if (groups.isEmpty()) {
+        toast(QStringLiteral("无法获取服务器组列表（可能缺少权限）"));
+        return;
+    }
+    QSet<quint64> mine;
+    for (const TsGroupInfo& g : m_backend->userServerGroups(u.id))
+        mine.insert(g.id);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("设置服务器组 - %1").arg(u.nickname));
+    auto* list = new QListWidget(&dlg);
+    for (const TsGroupInfo& g : groups) {
+        auto* item = new QListWidgetItem(g.name, list);
+        item->setFlags(item->flags() | Qt::ItemIsUserCheckable);
+        item->setCheckState(mine.contains(g.id) ? Qt::Checked : Qt::Unchecked);
+        item->setData(Qt::UserRole, qlonglong(g.id));
+    }
+    auto* buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(list);
+    lay->addWidget(buttons);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    QSet<quint64> checked;
+    for (int i = 0; i < list->count(); ++i) {
+        if (list->item(i)->checkState() == Qt::Checked)
+            checked.insert(list->item(i)->data(Qt::UserRole).toULongLong());
+    }
+    for (const TsGroupInfo& g : groups) {
+        const bool now = checked.contains(g.id);
+        if (now != mine.contains(g.id))
+            m_backend->setUserServerGroup(u.id, g.id, now);
+    }
+}
+
+void MainWindow::showChannelGroupDialog(const TsUserInfo& u) {
+    const QList<TsGroupInfo> groups = m_backend->channelGroups();
+    if (groups.isEmpty()) {
+        toast(QStringLiteral("无法获取频道组列表（可能缺少权限）"));
+        return;
+    }
+    const TsGroupInfo current = m_backend->userChannelGroup(u.id);
+
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("设置频道组 - %1").arg(u.nickname));
+    auto* list = new QListWidget(&dlg);
+    for (const TsGroupInfo& g : groups) {
+        auto* item = new QListWidgetItem(g.name, list);
+        item->setData(Qt::UserRole, qlonglong(g.id));
+        if (g.id == current.id)
+            list->setCurrentItem(item);
+    }
+    auto* buttons =
+        new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel, &dlg);
+    connect(buttons, &QDialogButtonBox::accepted, &dlg, &QDialog::accept);
+    connect(buttons, &QDialogButtonBox::rejected, &dlg, &QDialog::reject);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(list);
+    lay->addWidget(buttons);
+
+    if (dlg.exec() != QDialog::Accepted)
+        return;
+    auto* selected = list->currentItem();
+    if (!selected)
+        return;
+    const quint64 id = selected->data(Qt::UserRole).toULongLong();
+    if (id != current.id)
+        m_backend->setUserChannelGroup(u.id, id);
+}
+
+void MainWindow::showPermissionsDialog(const TsUserInfo& u) {
+    QDialog dlg(this);
+    dlg.setWindowTitle(QStringLiteral("权限 - %1").arg(u.nickname));
+    dlg.resize(360, 420);
+    auto* list = new QListWidget(&dlg);
+    list->addItem(QStringLiteral("加载中…"));
+    auto* closeBtn = new QPushButton(QStringLiteral("关闭"), &dlg);
+    connect(closeBtn, &QPushButton::clicked, &dlg, &QDialog::accept);
+    auto* lay = new QVBoxLayout(&dlg);
+    lay->addWidget(list, 1);
+    lay->addWidget(closeBtn, 0);
+
+    connect(m_backend, &TsBackend::userPermissionsReceived, &dlg,
+            [list, id = u.id](quint64 clid, const QStringList& rows) {
+                if (clid != id)
+                    return;
+                list->clear();
+                if (rows.isEmpty()) {
+                    list->addItem(QStringLiteral("（无显式权限）"));
+                } else {
+                    for (const QString& row : rows)
+                        list->addItem(row);
+                }
+            });
+    m_backend->requestUserPermissions(u.id);
+    dlg.exec();
 }
 
 /* ---------------- 音频面板 ---------------- */
@@ -913,6 +1149,59 @@ void MainWindow::buildIdentityArea() {
     connect(m_awayCheck, &QCheckBox::toggled, this,
             [this](bool on) { m_backend->setAway(on); });
 
+    /* 多身份（M3）：身份决定服务器记住的是谁，切换后重新连接生效 */
+    m_identityCombo = new QComboBox(m_identityPop);
+    m_identityCombo->setObjectName(QStringLiteral("DeviceCombo"));
+    connect(m_identityCombo, &QComboBox::activated, this, [this](int index) {
+        if (index < 0)
+            return;
+        const QString name = m_identityCombo->itemText(index);
+        if (name == m_backend->activeIdentity())
+            return;
+        m_backend->selectIdentity(name);
+        if (m_backend->isConnected())
+            toast(QStringLiteral("身份将在下次连接时生效"));
+        refreshIdentities();
+    });
+
+    auto* idRow = new QWidget(m_identityPop);
+    idRow->setAttribute(Qt::WA_StyledBackground, false);
+    auto* idRowLay = new QHBoxLayout(idRow);
+    idRowLay->setContentsMargins(0, 0, 0, 0);
+    idRowLay->setSpacing(6);
+    auto* addBtn = new QPushButton(QStringLiteral("新建"), idRow);
+    addBtn->setObjectName(QStringLiteral("PttButton"));
+    auto* delBtn = new QPushButton(QStringLiteral("删除"), idRow);
+    delBtn->setObjectName(QStringLiteral("PttButton"));
+    connect(addBtn, &QPushButton::clicked, this, [this] {
+        bool ok = false;
+        const QString name = QInputDialog::getText(this, QStringLiteral("新建身份"),
+                                                   QStringLiteral("身份名称："), QLineEdit::Normal,
+                                                   QStringLiteral("身份"), &ok);
+        if (!ok || name.trimmed().isEmpty())
+            return;
+        m_backend->createIdentity(name.trimmed());
+        refreshIdentities();
+    });
+    connect(delBtn, &QPushButton::clicked, this, [this] {
+        const QString name = m_identityCombo->currentText();
+        if (name.isEmpty())
+            return;
+        if (QMessageBox::question(this, QStringLiteral("删除身份"),
+                                  QStringLiteral("确定删除身份「%1」？其私钥不可恢复。").arg(name))
+            != QMessageBox::Yes)
+            return;
+        m_backend->deleteIdentity(name);
+        refreshIdentities();
+    });
+    idRowLay->addWidget(addBtn, 1);
+    idRowLay->addWidget(delBtn, 1);
+
+    m_uidLabel = new QLabel(m_identityPop);
+    m_uidLabel->setObjectName(QStringLiteral("ChildBreadcrumb"));
+    m_uidLabel->setWordWrap(false);
+    m_uidLabel->setFixedWidth(188);
+
     m_themeBtn = new QPushButton(m_identityPop);
     m_themeBtn->setObjectName(QStringLiteral("PttButton"));
     connect(m_themeBtn, &QPushButton::clicked, this, [this] {
@@ -926,12 +1215,22 @@ void MainWindow::buildIdentityArea() {
         update();
     });
 
-    lay->addWidget(new QLabel(QStringLiteral("用户身份"), m_identityPop));
+    lay->addWidget(new QLabel(QStringLiteral("昵称"), m_identityPop));
     lay->addWidget(m_nickEdit);
     lay->addWidget(m_awayCheck);
+    lay->addWidget(new QLabel(QStringLiteral("身份"), m_identityPop));
+    lay->addWidget(m_identityCombo);
+    lay->addWidget(idRow);
+    lay->addWidget(m_uidLabel);
     lay->addWidget(m_themeBtn);
     lay->addStretch(1);
     m_identityPop->setFixedWidth(220);
+
+    /* 身份列表/UID 与按钮首字母的联动 */
+    connect(m_backend, &TsBackend::identitiesUpdated, this, &MainWindow::refreshIdentities);
+    connect(m_identityCombo, &QComboBox::currentTextChanged, this,
+            [this](const QString&) { refreshIdentities(); });
+    refreshIdentities();
 
     /* 身份按钮显示昵称首字母 */
     auto syncIdentity = [this] {
@@ -945,6 +1244,7 @@ void MainWindow::buildIdentityArea() {
 }
 
 void MainWindow::showIdentityPopover() {
+    refreshIdentities();
     m_themeBtn->setText(Theme::instance().current() == QStringLiteral("light")
                             ? QStringLiteral("切换深色")
                             : QStringLiteral("切换浅色"));
@@ -952,6 +1252,21 @@ void MainWindow::showIdentityPopover() {
         QPoint(m_identityBtn->width() - m_identityPop->width(),
                -m_identityPop->sizeHint().height() - 8)));
     m_identityPop->show();
+}
+
+void MainWindow::refreshIdentities() {
+    if (!m_identityCombo)
+        return;
+    const QString active = m_backend->activeIdentity();
+    QSignalBlocker blk(m_identityCombo);
+    m_identityCombo->clear();
+    m_identityCombo->addItems(m_backend->identities());
+    m_identityCombo->setCurrentText(active);
+    const QString uid = m_backend->identityUid(active);
+    m_uidLabel->setText(uid.isEmpty() ? QStringLiteral("（无 UID）")
+                                      : QFontMetrics(m_uidLabel->font()).elidedText(
+                                            uid, Qt::ElideMiddle, 188));
+    m_uidLabel->setToolTip(uid);
 }
 
 /* ---------------- 设置入口：多级菜单 + 详情设置页 ---------------- */

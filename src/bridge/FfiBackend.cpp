@@ -1,11 +1,27 @@
 #ifdef TOMOSPEAK_WITH_CORE
 #include "FfiBackend.h"
 #include <QMetaObject>
-#include <QRegularExpression>
+#include <QStandardPaths>
 
 namespace {
 QString safeText(const char* s) {
     return s ? QString::fromUtf8(s) : QString();
+}
+
+/* C ABI 的组列表格式："id\tname" 行，'\n' 分隔 */
+QList<TsGroupInfo> parseGroups(const char* s) {
+    QList<TsGroupInfo> out;
+    if (!s)
+        return out;
+    const QStringList lines = QString::fromUtf8(s).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+    for (const QString& line : lines) {
+        const int tab = line.indexOf(QLatin1Char('\t'));
+        TsGroupInfo g;
+        g.id = (tab >= 0 ? line.left(tab) : line).toULongLong();
+        g.name = tab >= 0 ? line.mid(tab + 1) : line;
+        out << g;
+    }
+    return out;
 }
 } // namespace
 
@@ -15,6 +31,12 @@ FfiBackend::FfiBackend(QObject* parent) : TsBackend(parent) {
         qWarning("FfiBackend: ts_core_create failed");
         emit errorOccurred(QStringLiteral("Rust core 初始化失败"));
         return;
+    }
+    /* 身份与 QSettings 同目录（~/.config/tomospeak），与 UI 配置一致 */
+    const QString cfgDir = QStandardPaths::writableLocation(QStandardPaths::AppConfigLocation);
+    if (!cfgDir.isEmpty()) {
+        const QByteArray dir = cfgDir.toUtf8();
+        ts_identity_set_dir(m_core, dir.constData());
     }
     auto splitDevices = [](const char* s) {
         QStringList out;
@@ -146,6 +168,13 @@ void FfiBackend::drain() {
         case TsEvent_Error:
             emit errorOccurred(p.text);
             break;
+        case TsEvent_UserGroups:
+            emit userGroupsUpdated(p.targetId);
+            break;
+        case TsEvent_UserPermissions:
+            emit userPermissionsReceived(p.targetId,
+                                         p.text.split(QLatin1Char('\n'), Qt::KeepEmptyParts));
+            break;
         }
     }
 }
@@ -249,8 +278,12 @@ void FfiBackend::setPttPressed(bool pressed) {
         ts_set_ptt_pressed(m_core, pressed);
 }
 
-void FfiBackend::enterChannel(quint64 channelId) {
-    if (m_core && ts_enter_channel(m_core, channelId) == 0)
+void FfiBackend::enterChannel(quint64 channelId, const QString& password) {
+    if (!m_core)
+        return;
+    const QByteArray pw = password.toUtf8();
+    if (ts_enter_channel(m_core, channelId,
+                         password.isEmpty() ? nullptr : pw.constData()) == 0)
         m_currentChannel = channelId;
 }
 
@@ -261,10 +294,10 @@ void FfiBackend::sendChannelMessage(const QString& text) {
     }
 }
 
-void FfiBackend::sendPrivateMessage(quint64 clientId, const QString& text) {
+void FfiBackend::setClientDescription(quint64 clientId, const QString& text) {
     if (m_core) {
         const QByteArray t = text.toUtf8();
-        ts_send_private_message(m_core, clientId, t.constData());
+        ts_set_client_description(m_core, clientId, t.constData());
     }
 }
 
@@ -307,6 +340,132 @@ void FfiBackend::createChannel(const QString& name, quint64 parentId) {
 void FfiBackend::deleteChannel(quint64 channelId) {
     if (m_core)
         ts_delete_channel(m_core, channelId);
+}
+
+void FfiBackend::editChannel(quint64 channelId, const QString& name,
+                             const QString& topic, const QString& password) {
+    if (!m_core)
+        return;
+    /* null QString = 保持不变；空字符串 = 清除（仅密码有"清除"语义） */
+    const QByteArray n = name.toUtf8();
+    const QByteArray t = topic.toUtf8();
+    const QByteArray p = password.toUtf8();
+    if (ts_edit_channel(m_core, channelId,
+                        name.isNull() ? nullptr : n.constData(),
+                        topic.isNull() ? nullptr : t.constData(),
+                        password.isNull() ? nullptr : p.constData()) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred(QStringLiteral("编辑频道失败：%1")
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
+}
+
+/* ---- 组与权限（M3） ---- */
+
+QList<TsGroupInfo> FfiBackend::serverGroups() const {
+    return m_core ? parseGroups(ts_server_groups(m_core)) : QList<TsGroupInfo>{};
+}
+
+QList<TsGroupInfo> FfiBackend::channelGroups() const {
+    return m_core ? parseGroups(ts_channel_groups(m_core)) : QList<TsGroupInfo>{};
+}
+
+QList<TsGroupInfo> FfiBackend::userServerGroups(quint64 clientId) const {
+    if (!m_core)
+        return {};
+    const char* raw = ts_user_server_groups(m_core, clientId);
+    return parseGroups(raw);
+}
+
+TsGroupInfo FfiBackend::userChannelGroup(quint64 clientId) const {
+    TsGroupInfo g; /* id 0 = 无 */
+    if (!m_core)
+        return g;
+    const char* raw = ts_user_channel_group(m_core, clientId);
+    const QList<TsGroupInfo> list = parseGroups(raw);
+    return list.isEmpty() ? g : list.first();
+}
+
+void FfiBackend::setUserServerGroup(quint64 clientId, quint64 groupId, bool add) {
+    if (!m_core)
+        return;
+    if (ts_set_user_server_group(m_core, clientId, groupId, add) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred((add ? QStringLiteral("添加服务器组失败：%1")
+                                : QStringLiteral("移除服务器组失败：%1"))
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
+}
+
+void FfiBackend::setUserChannelGroup(quint64 clientId, quint64 groupId) {
+    if (!m_core)
+        return;
+    if (ts_set_user_channel_group(m_core, clientId, groupId) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred(QStringLiteral("设置频道组失败：%1")
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
+}
+
+void FfiBackend::requestUserPermissions(quint64 clientId) {
+    if (!m_core)
+        return;
+    if (ts_request_user_permissions(m_core, clientId) != 0) {
+        const char* err = ts_last_error(m_core);
+        emit errorOccurred(QStringLiteral("请求权限失败：%1")
+                               .arg(err ? QString::fromUtf8(err) : QStringLiteral("未知错误")));
+    }
+}
+
+/* ---- 多身份（M3） ---- */
+
+QStringList FfiBackend::identities() const {
+    if (!m_core)
+        return {};
+    const char* raw = ts_identities(m_core);
+    if (!raw)
+        return {};
+    return QString::fromUtf8(raw).split(QLatin1Char('\n'), Qt::SkipEmptyParts);
+}
+
+QString FfiBackend::activeIdentity() const {
+    if (!m_core)
+        return {};
+    const char* raw = ts_identity_active(m_core);
+    return raw ? QString::fromUtf8(raw) : QString();
+}
+
+QString FfiBackend::identityUid(const QString& name) {
+    if (!m_core)
+        return {};
+    const QByteArray n = name.toUtf8();
+    /* 指针在下次身份调用前有效，立刻拷贝 */
+    const char* raw = ts_identity_uid(m_core, n.constData());
+    return raw ? QString::fromUtf8(raw) : QString();
+}
+
+void FfiBackend::selectIdentity(const QString& name) {
+    if (!m_core)
+        return;
+    const QByteArray n = name.toUtf8();
+    if (ts_identity_select(m_core, n.constData()) == 0)
+        emit identitiesUpdated();
+}
+
+void FfiBackend::createIdentity(const QString& name) {
+    if (!m_core)
+        return;
+    const QByteArray n = name.toUtf8();
+    if (ts_identity_create(m_core, n.constData()) == 0)
+        emit identitiesUpdated();
+}
+
+void FfiBackend::deleteIdentity(const QString& name) {
+    if (!m_core)
+        return;
+    const QByteArray n = name.toUtf8();
+    if (ts_identity_delete(m_core, n.constData()) == 0)
+        emit identitiesUpdated();
 }
 
 #endif /* TOMOSPEAK_WITH_CORE */

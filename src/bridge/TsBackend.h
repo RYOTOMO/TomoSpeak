@@ -25,9 +25,14 @@ struct TsUserInfo {
     bool away = false;
     bool talking = false;
 };
+struct TsGroupInfo {
+    quint64 id = 0;
+    QString name;
+};
 
 Q_DECLARE_METATYPE(TsChannelInfo)
 Q_DECLARE_METATYPE(TsUserInfo)
+Q_DECLARE_METATYPE(TsGroupInfo)
 
 class TsBackend : public QObject {
     Q_OBJECT
@@ -61,10 +66,27 @@ public:
     virtual quint64 currentChannel() const = 0;
     virtual quint64 selfId() const = 0;
 
+    /* 服务器/频道用户组（M3） */
+    virtual QList<TsGroupInfo> serverGroups() const = 0;
+    virtual QList<TsGroupInfo> channelGroups() const = 0;
+    virtual QList<TsGroupInfo> userServerGroups(quint64 clientId) const = 0;
+    /* 用户在当前频道的频道组；id 0 = 无 */
+    virtual TsGroupInfo userChannelGroup(quint64 clientId) const = 0;
+
+    /* 多身份管理（M3） */
+    virtual QStringList identities() const = 0;
+    virtual QString activeIdentity() const = 0;
+    virtual QString identityUid(const QString& name) = 0;
+    virtual void selectIdentity(const QString& name) = 0;
+    virtual void createIdentity(const QString& name) = 0;
+    virtual void deleteIdentity(const QString& name) = 0;
+
 public slots:
-    virtual void enterChannel(quint64 channelId) = 0;
+    virtual void enterChannel(quint64 channelId, const QString& password = QString()) = 0;
     /* NOTE: 频道文字聊天已弃用；此方法仅保留接口占位，UI 不应调用。 */
     virtual void sendChannelMessage(const QString& text) = 0;
+    /* 修改客户端简介；clientId 0 = 自己 */
+    virtual void setClientDescription(quint64 clientId, const QString& text) = 0;
     virtual void poke(quint64 clientId) = 0;
     virtual void setUserVolume(quint64 clientId, float db) = 0;
     virtual void muteUser(quint64 clientId, bool muted) = 0;
@@ -72,6 +94,14 @@ public slots:
     virtual void banUser(quint64 clientId, const QString& reason) = 0;
     virtual void createChannel(const QString& name, quint64 parentId) = 0;
     virtual void deleteChannel(quint64 channelId) = 0;
+    /* name/topic/password 为 null QString 时保持不变；空密码 = 清除密码 */
+    virtual void editChannel(quint64 channelId, const QString& name,
+                             const QString& topic, const QString& password) = 0;
+    /* 组管理（M3） */
+    virtual void setUserServerGroup(quint64 clientId, quint64 groupId, bool add) = 0;
+    virtual void setUserChannelGroup(quint64 clientId, quint64 groupId) = 0;
+    /* 异步请求用户显式权限 → userPermissions 信号 */
+    virtual void requestUserPermissions(quint64 clientId) = 0;
 
 signals:
     void connected(QString serverName);
@@ -86,4 +116,8 @@ signals:
     void pokeReceived(quint64 senderId, QString text);
     void micLevel(float level);   /* 0..1 */
     void errorOccurred(QString text);
+    /* M3 */
+    void userGroupsUpdated(quint64 clientId);
+    void userPermissionsReceived(quint64 clientId, QStringList rows);
+    void identitiesUpdated();
 };

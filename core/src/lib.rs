@@ -21,20 +21,31 @@
 // FFI code needs unsafe by definition; keep it contained and reviewed.
 #![allow(clippy::missing_safety_doc)]
 
+use std::collections::HashMap;
 use std::ffi::{c_char, c_int, c_void, CString};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use tokio::sync::mpsc;
-use tsclientlib::{ChannelId, ClientId};
+use tsclientlib::{ChannelGroupId, ChannelId, ClientDbId, ClientId, ServerGroupId};
 
 mod audio;
 mod commands;
 mod events;
+mod identity;
 
 use audio::AudioEngine;
 use commands::Command;
+use identity::IdentityStore;
+
+/// Cached per-user group information, updated on the connection task.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct UserMeta {
+    pub(crate) db_id: u64,
+    pub(crate) server_groups: Vec<u64>,
+    pub(crate) channel_group: u64,
+}
 
 /// The event callback type from `include/tomospeak.h`.
 pub type TsEventCallback = unsafe extern "C" fn(event: *const TsEvent, userdata: *mut c_void);
@@ -59,6 +70,8 @@ pub enum TsEventKind {
     PokeReceived,
     MicLevel,
     Error,
+    UserGroups,
+    UserPermissions,
 }
 
 /// Mirrors `TsChannel`.
@@ -141,6 +154,23 @@ pub(crate) struct Inner {
     /// on the same core, per direction).
     input_devices: Mutex<CString>,
     output_devices: Mutex<CString>,
+    /// Persistent identities and the active selection.
+    identity: Mutex<IdentityStore>,
+    /// Server/channel groups from the book, rebuilt after each event batch.
+    server_groups: Mutex<Vec<(u64, String)>>,
+    channel_groups: Mutex<Vec<(u64, String)>>,
+    /// Cached group membership per client id (u64 client id).
+    user_meta: Mutex<HashMap<u64, UserMeta>>,
+    /// Pending `clientpermlist` requests: database id -> client id.
+    pending_perms: Mutex<HashMap<ClientDbId, ClientId>>,
+    /// Cached strings for the FFI queries.
+    server_groups_c: Mutex<CString>,
+    channel_groups_c: Mutex<CString>,
+    user_server_groups_c: Mutex<CString>,
+    user_channel_group_c: Mutex<CString>,
+    identity_names_c: Mutex<CString>,
+    identity_active_c: Mutex<CString>,
+    identity_uid_c: Mutex<CString>,
 }
 
 // The raw callback pointers are only dereferenced on the connection task, and
@@ -210,6 +240,18 @@ pub unsafe extern "C" fn ts_core_create(cb: TsEventCallback, userdata: *mut c_vo
         audio: OnceLock::new(),
         input_devices: Mutex::new(CString::default()),
         output_devices: Mutex::new(CString::default()),
+        identity: Mutex::new(IdentityStore::load(IdentityStore::default_dir())),
+        server_groups: Mutex::new(Vec::new()),
+        channel_groups: Mutex::new(Vec::new()),
+        user_meta: Mutex::new(HashMap::new()),
+        pending_perms: Mutex::new(HashMap::new()),
+        server_groups_c: Mutex::new(CString::default()),
+        channel_groups_c: Mutex::new(CString::default()),
+        user_server_groups_c: Mutex::new(CString::default()),
+        user_channel_group_c: Mutex::new(CString::default()),
+        identity_names_c: Mutex::new(CString::default()),
+        identity_active_c: Mutex::new(CString::default()),
+        identity_uid_c: Mutex::new(CString::default()),
     });
     // Start the audio engine (capture runs immediately so the mic meter works
     // before/without a connection). The core stays usable if it fails.
@@ -264,6 +306,15 @@ fn str_or_opt(ptr: *const c_char) -> Option<String> {
     }
     let s = unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned();
     if s.is_empty() { None } else { Some(s) }
+}
+
+/// `None` only for NULL; empty strings stay `Some("")`.
+fn str_or_null_opt(ptr: *const c_char) -> Option<String> {
+    if ptr.is_null() {
+        None
+    } else {
+        Some(str_or_empty(ptr))
+    }
 }
 
 /// Start connecting to `address` ("host[:port]").
@@ -395,22 +446,37 @@ pub unsafe extern "C" fn ts_set_nickname(core: *mut TsCore, nickname: *const c_c
 #[no_mangle]
 pub unsafe extern "C" fn ts_set_client_description(
     core: *mut TsCore,
+    client_id: u64,
     description: *const c_char,
 ) -> c_int {
     match core.as_ref() {
-        Some(core) => {
-            commands::submit(&core.inner, Command::ClientDescription(str_or_empty(description)))
-        }
+        Some(core) => commands::submit(
+            &core.inner,
+            Command::ClientDescription {
+                id: client_id,
+                description: str_or_empty(description),
+            },
+        ),
         None => err_no_core(),
     }
 }
 
 /// # Safety
-/// `core` must be a valid core handle.
+/// `core` must be a valid core handle; `password` may be NULL or NUL-terminated UTF-8.
 #[no_mangle]
-pub unsafe extern "C" fn ts_enter_channel(core: *mut TsCore, channel_id: u64) -> c_int {
+pub unsafe extern "C" fn ts_enter_channel(
+    core: *mut TsCore,
+    channel_id: u64,
+    password: *const c_char,
+) -> c_int {
     match core.as_ref() {
-        Some(core) => commands::submit(&core.inner, Command::EnterChannel(ChannelId(channel_id))),
+        Some(core) => commands::submit(
+            &core.inner,
+            Command::EnterChannel {
+                id: ChannelId(channel_id),
+                password: str_or_opt(password),
+            },
+        ),
         None => err_no_core(),
     }
 }
@@ -433,17 +499,24 @@ pub unsafe extern "C" fn ts_create_channel(
 }
 
 /// # Safety
-/// `core` must be a valid core handle; `name` must be NUL-terminated UTF-8.
+/// `core` must be a valid core handle; arguments may be NULL or NUL-terminated UTF-8.
 #[no_mangle]
 pub unsafe extern "C" fn ts_edit_channel(
     core: *mut TsCore,
     channel_id: u64,
     name: *const c_char,
+    topic: *const c_char,
+    password: *const c_char,
 ) -> c_int {
     match core.as_ref() {
         Some(core) => commands::submit(
             &core.inner,
-            Command::EditChannel { id: ChannelId(channel_id), name: str_or_empty(name) },
+            Command::EditChannel {
+                id: ChannelId(channel_id),
+                name: str_or_null_opt(name),
+                topic: str_or_null_opt(topic),
+                password: str_or_null_opt(password),
+            },
         ),
         None => err_no_core(),
     }
@@ -703,6 +776,303 @@ pub unsafe extern "C" fn ts_set_ptt_pressed(core: *mut TsCore, pressed: bool) {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Group formatting helpers (also unit-tested)
+// ---------------------------------------------------------------------------
+
+/// `"id\tname"` lines joined with `'\n'`.
+pub(crate) fn format_group_lines(groups: &[(u64, String)]) -> String {
+    groups
+        .iter()
+        .map(|(id, name)| format!("{id}\t{name}"))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Resolve a user's server group ids to `"id\tname"` lines (unknown ids are
+/// rendered as `"id\t(id)"`).
+pub(crate) fn format_user_server_groups(ids: &[u64], groups: &[(u64, String)]) -> String {
+    let mut sorted = ids.to_vec();
+    sorted.sort_unstable();
+    sorted.dedup();
+    sorted
+        .iter()
+        .map(|id| match groups.iter().find(|(gid, _)| gid == id) {
+            Some((_, name)) => format!("{id}\t{name}"),
+            None => format!("{id}\t({id})"),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+/// Resolve a user's channel group id to `"id\tname"` (empty for id 0 or if
+/// the group is unknown).
+pub(crate) fn format_user_channel_group(id: u64, groups: &[(u64, String)]) -> String {
+    if id == 0 {
+        return String::new();
+    }
+    match groups.iter().find(|(gid, _)| *gid == id) {
+        Some((_, name)) => format!("{id}\t{name}"),
+        None => format!("{id}\t({id})"),
+    }
+}
+
+/// Compute, cache and return a stable C string pointer.
+fn cache_cstring(slot: &Mutex<CString>, value: &str) -> *const c_char {
+    let cleaned: String = value.chars().filter(|&c| c != '\0').collect();
+    let mut guard = slot.lock().unwrap();
+    *guard = CString::new(cleaned).unwrap_or_default();
+    guard.as_ptr()
+}
+
+// ---------------------------------------------------------------------------
+// FFI: groups & permissions (M3)
+// ---------------------------------------------------------------------------
+
+/// `'\n'`-separated `"id\tname"` server group lines.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_server_groups(core: *mut TsCore) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let text = {
+        let groups = core.inner.server_groups.lock().unwrap();
+        format_group_lines(&groups)
+    };
+    cache_cstring(&core.inner.server_groups_c, &text)
+}
+
+/// `'\n'`-separated `"id\tname"` channel group lines.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_channel_groups(core: *mut TsCore) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let text = {
+        let groups = core.inner.channel_groups.lock().unwrap();
+        format_group_lines(&groups)
+    };
+    cache_cstring(&core.inner.channel_groups_c, &text)
+}
+
+/// A user's server groups as `"id\tname"` lines.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_user_server_groups(
+    core: *mut TsCore,
+    client_id: u64,
+) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let ids = core
+        .inner
+        .user_meta
+        .lock()
+        .unwrap()
+        .get(&client_id)
+        .map(|m| m.server_groups.clone())
+        .unwrap_or_default();
+    let groups = core.inner.server_groups.lock().unwrap().clone();
+    let text = if ids.is_empty() {
+        String::new()
+    } else {
+        format_user_server_groups(&ids, &groups)
+    };
+    cache_cstring(&core.inner.user_server_groups_c, &text)
+}
+
+/// A user's channel group as `"id\tname"` (or empty).
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_user_channel_group(
+    core: *mut TsCore,
+    client_id: u64,
+) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let channel_group = core
+        .inner
+        .user_meta
+        .lock()
+        .unwrap()
+        .get(&client_id)
+        .map(|m| m.channel_group)
+        .unwrap_or(0);
+    let groups = core.inner.channel_groups.lock().unwrap().clone();
+    let text = format_user_channel_group(channel_group, &groups);
+    cache_cstring(&core.inner.user_channel_group_c, &text)
+}
+
+/// Add (`add = true`) or remove a server group from a user.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_user_server_group(
+    core: *mut TsCore,
+    client_id: u64,
+    group_id: u64,
+    add: bool,
+) -> c_int {
+    match core.as_ref() {
+        Some(core) => commands::submit(
+            &core.inner,
+            Command::SetUserServerGroup {
+                id: ClientId(client_id as u16),
+                group: ServerGroupId(group_id),
+                add,
+            },
+        ),
+        None => err_no_core(),
+    }
+}
+
+/// Set a user's channel group for the channel they are currently in.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_user_channel_group(
+    core: *mut TsCore,
+    client_id: u64,
+    group_id: u64,
+) -> c_int {
+    match core.as_ref() {
+        Some(core) => commands::submit(
+            &core.inner,
+            Command::SetUserChannelGroup {
+                id: ClientId(client_id as u16),
+                group: ChannelGroupId(group_id),
+            },
+        ),
+        None => err_no_core(),
+    }
+}
+
+/// Request a user's explicit permissions (`TsEvent_UserPermissions`).
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_request_user_permissions(
+    core: *mut TsCore,
+    client_id: u64,
+) -> c_int {
+    match core.as_ref() {
+        Some(core) => commands::submit(
+            &core.inner,
+            Command::RequestPermissions { id: ClientId(client_id as u16) },
+        ),
+        None => err_no_core(),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// FFI: identities (M3)
+// ---------------------------------------------------------------------------
+
+/// Override the identity storage directory (`NULL` restores the default).
+///
+/// # Safety
+/// `core` must be a valid core handle; `dir` may be NULL or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identity_set_dir(core: *mut TsCore, dir: *const c_char) -> c_int {
+    let Some(core) = core.as_ref() else { return err_no_core() };
+    let path = match str_or_opt(dir) {
+        Some(dir) => std::path::PathBuf::from(dir),
+        None => IdentityStore::default_dir(),
+    };
+    let store = IdentityStore::load(path);
+    *core.inner.identity.lock().unwrap() = store;
+    0
+}
+
+/// `'\n'`-separated identity names.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identities(core: *mut TsCore) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let text = { core.inner.identity.lock().unwrap().names() };
+    cache_cstring(&core.inner.identity_names_c, &text)
+}
+
+/// Name of the active identity.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identity_active(core: *mut TsCore) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let text = { core.inner.identity.lock().unwrap().active_name().to_owned() };
+    cache_cstring(&core.inner.identity_active_c, &text)
+}
+
+/// TeamSpeak unique id of an identity (empty when unknown).
+///
+/// # Safety
+/// `core` must be a valid core handle; `name` may be NULL or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identity_uid(core: *mut TsCore, name: *const c_char) -> *const c_char {
+    let Some(core) = core.as_ref() else { return std::ptr::null() };
+    let name = str_or_empty(name);
+    let text = { core.inner.identity.lock().unwrap().uid(&name).unwrap_or_default() };
+    cache_cstring(&core.inner.identity_uid_c, &text)
+}
+
+fn identity_update(
+    core: *mut TsCore,
+    f: impl FnOnce(&mut IdentityStore) -> Result<(), String>,
+) -> c_int {
+    let Some(core) = (unsafe { core.as_ref() }) else { return err_no_core() };
+    let res = {
+        let mut store = core.inner.identity.lock().unwrap();
+        f(&mut store)
+    };
+    match res {
+        Ok(()) => 0,
+        Err(e) => {
+            core.inner.set_last_error(e);
+            1
+        }
+    }
+}
+
+/// Switch the active identity.
+///
+/// # Safety
+/// `core` must be a valid core handle; `name` may be NULL or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identity_select(core: *mut TsCore, name: *const c_char) -> c_int {
+    let name = str_or_empty(name);
+    identity_update(core, move |store| store.select(&name))
+}
+
+/// Create and persist a new identity (selecting it).
+///
+/// # Safety
+/// `core` must be a valid core handle; `name` may be NULL or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identity_create(core: *mut TsCore, name: *const c_char) -> c_int {
+    let name = str_or_empty(name);
+    identity_update(core, move |store| store.create(&name))
+}
+
+/// Delete an identity by name.
+///
+/// # Safety
+/// `core` must be a valid core handle; `name` may be NULL or NUL-terminated UTF-8.
+#[no_mangle]
+pub unsafe extern "C" fn ts_identity_delete(core: *mut TsCore, name: *const c_char) -> c_int {
+    let name = str_or_empty(name);
+    identity_update(core, move |store| store.delete(&name))
+}
+
 /// Own client id, or 0 while unknown / not connected.
 ///
 /// # Safety
@@ -735,4 +1105,54 @@ pub unsafe extern "C" fn ts_last_error(core: *mut TsCore) -> *const c_char {
 fn err_no_core() -> c_int {
     tracing::error!("Called a tomospeak function with a NULL/invalid core handle");
     -1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn event_kind_values_match_the_header() {
+        assert_eq!(TsEventKind::Error as i32, 11);
+        assert_eq!(TsEventKind::UserGroups as i32, 12);
+        assert_eq!(TsEventKind::UserPermissions as i32, 13);
+    }
+
+    #[test]
+    fn group_lines_format_as_id_tab_name() {
+        let groups = vec![(1, "Guest".to_owned()), (8, "Admin".to_owned())];
+        assert_eq!(format_group_lines(&groups), "1\tGuest\n8\tAdmin");
+        assert_eq!(format_group_lines(&[]), "");
+    }
+
+    #[test]
+    fn user_group_lines_resolve_names_and_fall_back_for_unknown_ids() {
+        let groups = vec![(1, "Guest".to_owned()), (8, "Admin".to_owned())];
+        assert_eq!(
+            format_user_server_groups(&[8, 1], &groups),
+            "1\tGuest\n8\tAdmin"
+        );
+        assert_eq!(format_user_server_groups(&[9, 1], &groups), "1\tGuest\n9\t(9)");
+        assert_eq!(format_user_server_groups(&[], &groups), "");
+    }
+
+    #[test]
+    fn user_channel_group_formats_and_falls_back() {
+        let groups = vec![(5, "Channel Admin".to_owned())];
+        assert_eq!(format_user_channel_group(5, &groups), "5\tChannel Admin");
+        assert_eq!(format_user_channel_group(7, &groups), "7\t(7)");
+        assert_eq!(format_user_channel_group(0, &groups), "");
+    }
+
+    #[test]
+    fn null_argument_helpers_follow_the_abi_rules() {
+        assert!(str_or_empty(std::ptr::null()).is_empty());
+        assert_eq!(str_or_opt(std::ptr::null()), None);
+        assert_eq!(str_or_null_opt(std::ptr::null()), None);
+        let empty = CString::new("").unwrap();
+        assert_eq!(str_or_opt(empty.as_ptr()), None);
+        assert_eq!(str_or_null_opt(empty.as_ptr()), Some(String::new()));
+        let pw = CString::new("secret").unwrap();
+        assert_eq!(str_or_opt(pw.as_ptr()), Some("secret".to_owned()));
+    }
 }

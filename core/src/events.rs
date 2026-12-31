@@ -9,11 +9,16 @@ use std::time::Duration;
 use futures::TryStreamExt;
 use tokio::sync::mpsc::UnboundedReceiver;
 use tsclientlib::events::{Event, PropertyId};
+use tsclientlib::messages::s2c::InClientPermListPart;
 use tsclientlib::sync::SyncConnection;
-use tsclientlib::{data, ClientId, Connection, DisconnectOptions, MessageTarget, Reason};
+use tsclientlib::{
+    data, ClientId, ClientDbId, Connection, DisconnectOptions, MessageTarget, Reason,
+};
 
 use crate::commands::{self, Command};
-use crate::{Inner, TsChannel, TsEvent, TsEventKind, TsUser};
+use crate::{
+    format_user_server_groups, Inner, TsChannel, TsEvent, TsEventKind, TsUser, UserMeta,
+};
 
 /// How long to wait for the server to acknowledge our disconnect before
 /// tearing the connection down anyway.
@@ -198,6 +203,9 @@ pub(crate) async fn connection_task(
     if let Some(password) = password {
         options = options.password(password);
     }
+    if let Some(identity) = inner.identity.lock().unwrap().active_identity() {
+        options = options.identity(identity);
+    }
     // Debug knob (not part of the C ABI): set TS_TOMOSPEAK_LOG_COMMANDS=1 to
     // dump all protocol commands through the tracing logger.
     if std::env::var_os("TS_TOMOSPEAK_LOG_COMMANDS").is_some() {
@@ -309,6 +317,20 @@ async fn run_connection(
     inner.set_connected(false);
     inner.own_client.store(0, Ordering::Release);
     drop(inner.cmd_tx.lock().unwrap().take());
+    // Group caches only reflect a live connection.
+    inner.server_groups.lock().unwrap().clear();
+    inner.channel_groups.lock().unwrap().clear();
+    inner.user_meta.lock().unwrap().clear();
+    inner.pending_perms.lock().unwrap().clear();
+    // Persist the possibly increased identity counter/level.
+    if ever_connected {
+        if let Some(identity) = con.get_options().get_identity().cloned() {
+            let res = inner.identity.lock().unwrap().update_active_identity(identity);
+            if let Err(e) = res {
+                tracing::warn!("Failed to persist identity after disconnect: {e}");
+            }
+        }
+    }
     // Clear stale talkers/playback state from the audio engine.
     if let Some(engine) = inner.audio() {
         engine.reset_mixer();
@@ -514,6 +536,7 @@ fn handle_book_events(
                 Scope::Channel => batch.channel_dirty = true,
                 Scope::Client => {
                     if let PropertyId::Client(id) = id {
+                        inner.user_meta.lock().unwrap().remove(&(id.0 as u64));
                         inner.dispatch(PreparedEvent {
                             target_id: id.0 as u64,
                             ..PreparedEvent::simple(TsEventKind::UserLeft)
@@ -538,6 +561,12 @@ fn handle_book_events(
         }
     }
 
+    // Rebuild the group caches from the book after every batch (group lists
+    // arrive as property events of server/channel groups).
+    if let Ok(state) = con.get_state() {
+        update_group_caches(inner, state);
+    }
+
     // Emit the accumulated state changes once per batch so a burst of events
     // (like the initial channellist/clientslist) produces one list event.
     if batch.server_dirty {
@@ -546,6 +575,11 @@ fn handle_book_events(
     }
     if batch.channel_dirty || batch.user_dirty {
         let state = con.get_state().map_err(|e| e.to_string())?;
+        if batch.user_dirty {
+            for client in state.clients.values() {
+                sync_user_meta(inner, client);
+            }
+        }
         if batch.channel_dirty {
             inner.dispatch(build_channel_list_event(state));
         }
@@ -554,15 +588,75 @@ fn handle_book_events(
         }
     }
     for id in batch.user_updates {
-        if let Some(user) = con.get_state().ok().and_then(|state| build_user(state, id)) {
-            inner.dispatch(PreparedEvent {
-                users: Some(vec![user]),
-                target_id: id.0 as u64,
-                ..PreparedEvent::simple(TsEventKind::UserUpdated)
-            });
+        let user_info = con.get_state().ok().and_then(|state| {
+            state.clients.get(&id).map(|client| {
+                let groups_changed = sync_user_meta(inner, client);
+                (client_to_user(client), groups_changed)
+            })
+        });
+        let Some((user, groups_changed)) = user_info else { continue };
+        inner.dispatch(PreparedEvent {
+            users: Some(vec![user]),
+            target_id: id.0 as u64,
+            ..PreparedEvent::simple(TsEventKind::UserUpdated)
+        });
+        if groups_changed {
+            let ids = inner
+                .user_meta
+                .lock()
+                .unwrap()
+                .get(&(id.0 as u64))
+                .map(|m| m.server_groups.clone())
+                .unwrap_or_default();
+            let groups = inner.server_groups.lock().unwrap().clone();
+            let text = format_user_server_groups(&ids, &groups);
+            inner.dispatch(PreparedEvent::text_id(
+                TsEventKind::UserGroups,
+                text,
+                id.0 as u64,
+            ));
         }
     }
     Ok(())
+}
+
+/// Rebuild the cached server/channel group lists from the book state.
+fn update_group_caches(inner: &Inner, state: &data::Connection) {
+    let mut server_groups: Vec<(u64, String)> = state
+        .server_groups
+        .values()
+        .map(|g| (g.id.0, g.name.clone()))
+        .collect();
+    server_groups.sort_by_key(|(id, _)| *id);
+    *inner.server_groups.lock().unwrap() = server_groups;
+
+    let mut channel_groups: Vec<(u64, String)> = state
+        .channel_groups
+        .values()
+        .map(|g| (g.id.0, g.name.clone()))
+        .collect();
+    channel_groups.sort_by_key(|(id, _)| *id);
+    *inner.channel_groups.lock().unwrap() = channel_groups;
+}
+
+/// Update the cached group membership of one client; returns whether the
+/// server group set changed compared to the previous cache entry.
+fn sync_user_meta(inner: &Inner, client: &data::Client) -> bool {
+    let mut server_groups: Vec<u64> = client.server_groups.iter().map(|g| g.0).collect();
+    server_groups.sort_unstable();
+    server_groups.dedup();
+    let meta = UserMeta {
+        db_id: client.database_id.0,
+        server_groups,
+        channel_group: client.channel_group.0,
+    };
+    let mut map = inner.user_meta.lock().unwrap();
+    let changed = match map.get(&(client.id.0 as u64)) {
+        Some(old) => old.server_groups != meta.server_groups,
+        None => true,
+    };
+    map.insert(client.id.0 as u64, meta);
+    changed
 }
 
 /// Kick off the initial state sync after connecting, like the official
@@ -585,6 +679,18 @@ fn initialize_server_state(con: &mut SyncConnection, inner: &Arc<Inner>) {
     }
     if let Err(e) = cmd.send(con) {
         tracing::warn!("Failed to request the channel list: {e}");
+    }
+
+    // servergrouplist / channelgrouplist (may be denied by server permissions)
+    if let Err(e) =
+        tsclientlib::messages::c2s::OutServerGroupListRequestMessage::new().send(con)
+    {
+        tracing::warn!("Failed to request the server group list: {e}");
+    }
+    if let Err(e) =
+        tsclientlib::messages::c2s::OutChannelGroupListRequestMessage::new().send(con)
+    {
+        tracing::warn!("Failed to request the channel group list: {e}");
     }
 
     // channelsubscribeall
@@ -628,11 +734,64 @@ fn handle_message_event(msg: tsclientlib::InMessage, inner: &Arc<Inner>) -> Resu
             }
             Ok(())
         }
+        tsclientlib::InMessage::ClientPermList(msg) => {
+            let mut target: Option<(ClientId, ClientDbId)> = None;
+            let mut rows = Vec::new();
+            for part in msg.iter() {
+                match target {
+                    None => {
+                        let clid = inner
+                            .pending_perms
+                            .lock()
+                            .unwrap()
+                            .get(&part.client_db_id)
+                            .copied();
+                        let Some(clid) = clid else { continue };
+                        target = Some((clid, part.client_db_id));
+                        rows.push(permission_row(part));
+                    }
+                    Some((_, db_id)) => {
+                        if part.client_db_id == db_id {
+                            rows.push(permission_row(part));
+                        }
+                    }
+                }
+            }
+            if let Some((clid, db_id)) = target {
+                inner.pending_perms.lock().unwrap().remove(&db_id);
+                inner.dispatch(PreparedEvent::text_id(
+                    TsEventKind::UserPermissions,
+                    rows.join("\n"),
+                    clid.0 as u64,
+                ));
+            }
+            Ok(())
+        }
         other => {
             tracing::debug!(message = ?other, "Unhandled message event");
             Ok(())
         }
     }
+}
+
+/// Format one `clientpermlist` row: `"name = value"` plus `(negated)` /
+/// `(skip)` suffixes.
+fn permission_row(part: &InClientPermListPart) -> String {
+    let name = match &part.permission_name_id {
+        Some(name) if !name.is_empty() => name.clone(),
+        _ => match part.permission_id {
+            Some(id) => id.0.to_string(),
+            None => "?".to_owned(),
+        },
+    };
+    let mut row = format!("{name} = {}", part.permission_value);
+    if part.permission_negated {
+        row.push_str(" (negated)");
+    }
+    if part.permission_skip {
+        row.push_str(" (skip)");
+    }
+    row
 }
 
 fn build_channel_list_event(state: &data::Connection) -> PreparedEvent {
@@ -735,10 +894,6 @@ fn build_user_list_event(state: &data::Connection) -> PreparedEvent {
     }
 }
 
-fn build_user(state: &data::Connection, id: ClientId) -> Option<OwnedUser> {
-    state.clients.get(&id).map(client_to_user)
-}
-
 fn client_to_user(client: &data::Client) -> OwnedUser {
     OwnedUser {
         id: client.id.0 as u64,
@@ -786,6 +941,48 @@ mod tests {
         let mut ids: Vec<u64> = channels.iter().map(|c| c.id).collect();
         ids.sort_unstable();
         assert_eq!(ids, vec![5, 6, 7]);
+    }
+
+    #[test]
+    fn permission_rows_format_name_value_and_flags() {
+        let base = InClientPermListPart {
+            client_db_id: ClientDbId(1),
+            permission_id: None,
+            permission_name_id: Some("i_client_private_text_messages_power".to_owned()),
+            permission_value: 75,
+            permission_negated: false,
+            permission_skip: false,
+        };
+        assert_eq!(
+            permission_row(&base),
+            "i_client_private_text_messages_power = 75"
+        );
+        let mut negated = base.clone();
+        negated.permission_negated = true;
+        assert_eq!(
+            permission_row(&negated),
+            "i_client_private_text_messages_power = 75 (negated)"
+        );
+        let mut skip = base.clone();
+        skip.permission_skip = true;
+        assert_eq!(
+            permission_row(&skip),
+            "i_client_private_text_messages_power = 75 (skip)"
+        );
+        let mut both = base.clone();
+        both.permission_negated = true;
+        both.permission_skip = true;
+        assert_eq!(
+            permission_row(&both),
+            "i_client_private_text_messages_power = 75 (negated) (skip)"
+        );
+        // Falls back to the numeric id when the name is absent.
+        let numeric = InClientPermListPart {
+            permission_id: Some(tsclientlib::Permission(42)),
+            permission_name_id: None,
+            ..base
+        };
+        assert_eq!(permission_row(&numeric), "42 = 75");
     }
 
     #[test]

@@ -35,8 +35,21 @@ public:
     quint64 currentChannel() const override { return m_currentChannel; }
     quint64 selfId() const override { return m_selfId; }
 
-    void enterChannel(quint64 channelId) override;
+    QList<TsGroupInfo> serverGroups() const override { return m_serverGroups; }
+    QList<TsGroupInfo> channelGroups() const override { return m_channelGroups; }
+    QList<TsGroupInfo> userServerGroups(quint64 clientId) const override;
+    TsGroupInfo userChannelGroup(quint64 clientId) const override;
+
+    QStringList identities() const override { return m_identities; }
+    QString activeIdentity() const override { return m_activeIdentity; }
+    QString identityUid(const QString& name) override;
+    void selectIdentity(const QString& name) override;
+    void createIdentity(const QString& name) override;
+    void deleteIdentity(const QString& name) override;
+
+    void enterChannel(quint64 channelId, const QString& password = QString()) override;
     void sendChannelMessage(const QString& text) override;
+    void setClientDescription(quint64 clientId, const QString& text) override;
     void poke(quint64 clientId) override;
     void setUserVolume(quint64 clientId, float db) override;
     void muteUser(quint64 clientId, bool muted) override;
@@ -44,6 +57,11 @@ public:
     void banUser(quint64 clientId, const QString& reason) override;
     void createChannel(const QString& name, quint64 parentId) override;
     void deleteChannel(quint64 channelId) override;
+    void editChannel(quint64 channelId, const QString& name,
+                     const QString& topic, const QString& password) override;
+    void setUserServerGroup(quint64 clientId, quint64 groupId, bool add) override;
+    void setUserChannelGroup(quint64 clientId, quint64 groupId) override;
+    void requestUserPermissions(quint64 clientId) override;
 
 private:
     void seedData();
@@ -61,6 +79,14 @@ private:
     QList<TsUserInfo> m_users;
     QHash<quint64, float> m_volumes;
     QHash<quint64, bool> m_mutedLocally;
+    /* M3 组与身份的假数据 */
+    QList<TsGroupInfo> m_serverGroups;
+    QList<TsGroupInfo> m_channelGroups;
+    QHash<quint64, QList<quint64>> m_userServerGroups;
+    QHash<quint64, quint64> m_userChannelGroup;
+    QStringList m_identities;
+    QString m_activeIdentity;
+    QHash<QString, QString> m_identityUids;
     quint64 m_nextId = 100;
     quint64 m_selfId = 1;
     quint64 m_currentChannel = 1;

@@ -93,6 +93,18 @@ fn print_event(event: &TsEvent) {
         }
         TsEventKind::MicLevel => println!("== MicLevel: {}", event.level),
         TsEventKind::Error => println!("== Error: {}", text(event.text)),
+        TsEventKind::UserGroups => {
+            println!("== UserGroups id={}:", event.target_id);
+            for line in text(event.text).lines() {
+                println!("   {line}");
+            }
+        }
+        TsEventKind::UserPermissions => {
+            println!("== UserPermissions id={}:", event.target_id);
+            for line in text(event.text).lines() {
+                println!("   {line}");
+            }
+        }
     }
 }
 
@@ -109,8 +121,17 @@ fn event_text<'a>(ptr: *const std::ffi::c_char) -> &'a str {
     }
 }
 
+/// Copy a `const char*` returned by the core into an owned string.
+fn c_string(ptr: *const std::ffi::c_char) -> String {
+    if ptr.is_null() {
+        "<null>".to_owned()
+    } else {
+        unsafe { std::ffi::CStr::from_ptr(ptr) }.to_string_lossy().into_owned()
+    }
+}
+
 fn help() {
-    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> | create <name> | delete <id> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | quit | help");
+    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
 }
 
 struct Args {
@@ -121,6 +142,8 @@ struct Args {
     /// Open the core, print the audio device lists and MicLevel events for a
     /// while, then exit — no connection needed.
     audio_probe: bool,
+    /// Override the identity storage directory (temp dirs for tests).
+    identity_dir: Option<String>,
 }
 
 fn parse_args() -> Result<Args, String> {
@@ -135,6 +158,7 @@ fn parse_args() -> Result<Args, String> {
         password: env_nonempty("TOMOSPEAK_TEST_PASSWORD"),
         log_commands: false,
         audio_probe: false,
+        identity_dir: None,
     };
     let mut it = std::env::args().skip(1);
     while let Some(arg) = it.next() {
@@ -154,12 +178,12 @@ fn parse_args() -> Result<Args, String> {
             "--audio-probe" => {
                 args.audio_probe = true;
             }
+            "--identity-dir" => {
+                args.identity_dir = Some(it.next().ok_or("--identity-dir needs a value")?);
+            }
             "--help" | "-h" => return Err(String::new()),
             other => return Err(format!("unknown argument {other:?}")),
         }
-    }
-    if !args.audio_probe && args.addr.is_empty() {
-        return Err("missing --addr host[:port] (or TOMOSPEAK_TEST_ADDR)".to_owned());
     }
     Ok(args)
 }
@@ -173,7 +197,7 @@ fn main() {
             }
             eprintln!(
                 "usage: tscli --addr host[:port] [--nick xxx] [--password xxx] \
-                 [--log-commands] [--audio-probe]"
+                 [--identity-dir dir] [--log-commands] [--audio-probe]"
             );
             std::process::exit(if e.is_empty() { 0 } else { 1 });
         }
@@ -191,37 +215,52 @@ fn main() {
         return;
     }
 
+    // Keep the default identity store away from the real user config when a
+    // test directory is requested (ts_core_create loads the default first).
+    if let Some(dir) = &args.identity_dir {
+        std::env::set_var("XDG_CONFIG_HOME", dir);
+    }
     let core = unsafe { tomospeak_core::ts_core_create(print_event_wrapper, ptr::null_mut()) };
     if core.is_null() {
         eprintln!("failed to create core");
         std::process::exit(1);
     }
-
-    let addr = cstr(&args.addr);
-    let nick = cstr(&args.nick);
-    let password = args.password.as_deref().map(cstr);
-    let res = unsafe {
-        tomospeak_core::ts_connect(
-            core,
-            addr.as_ptr(),
-            nick.as_ptr(),
-            password.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
-        )
-    };
-    if res != 0 {
-        let err = unsafe { tomospeak_core::ts_last_error(core) };
-        let msg = if err.is_null() {
-            "(no message)".to_owned()
-        } else {
-            unsafe { std::ffi::CStr::from_ptr(err) }.to_string_lossy().into_owned()
-        };
-        eprintln!("connect failed: {msg}");
-        unsafe { tomospeak_core::ts_core_destroy(core) };
-        std::process::exit(1);
+    if let Some(dir) = &args.identity_dir {
+        let dir = cstr(dir);
+        unsafe {
+            tomospeak_core::ts_identity_set_dir(core, dir.as_ptr());
+        }
     }
 
-    help();
-    println!("waiting for events… (type `help` for commands)");
+    if !args.addr.is_empty() {
+        let addr = cstr(&args.addr);
+        let nick = cstr(&args.nick);
+        let password = args.password.as_deref().map(cstr);
+        let res = unsafe {
+            tomospeak_core::ts_connect(
+                core,
+                addr.as_ptr(),
+                nick.as_ptr(),
+                password.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+            )
+        };
+        if res != 0 {
+            let err = unsafe { tomospeak_core::ts_last_error(core) };
+            let msg = if err.is_null() {
+                "(no message)".to_owned()
+            } else {
+                unsafe { std::ffi::CStr::from_ptr(err) }.to_string_lossy().into_owned()
+            };
+            eprintln!("connect failed: {msg}");
+            unsafe { tomospeak_core::ts_core_destroy(core) };
+            std::process::exit(1);
+        }
+        help();
+        println!("waiting for events… (type `help` for commands)");
+    } else {
+        help();
+        println!("offline mode (no --addr): identity commands available");
+    }
 
     // Read stdin commands on a tokio runtime of our own (the core has its
     // internal runtime for the connection).
@@ -411,16 +450,29 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
             }
             true
         }
-        "enter" => match rest.parse::<u64>() {
-            Ok(id) => {
-                check(core, unsafe { tomospeak_core::ts_enter_channel(core, id) }, "enter");
-                true
+        "enter" => {
+            let mut it = rest.splitn(2, char::is_whitespace);
+            let id = it.next().and_then(|s| s.parse::<u64>().ok());
+            let password = it.next().map(str::trim).filter(|p| !p.is_empty());
+            match id {
+                Some(id) => {
+                    let pw = password.map(cstr);
+                    check(
+                        core,
+                        unsafe {
+                            tomospeak_core::ts_enter_channel(
+                                core,
+                                id,
+                                pw.as_ref().map_or(ptr::null(), |p| p.as_ptr()),
+                            )
+                        },
+                        "enter",
+                    );
+                }
+                None => eprintln!("usage: enter <channel_id> [password]"),
             }
-            Err(_) => {
-                eprintln!("usage: enter <channel_id>");
-                true
-            }
-        },
+            true
+        }
         "create" => {
             if rest.is_empty() {
                 eprintln!("usage: create <name>");
@@ -496,6 +548,172 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
                     );
                 }
                 None => eprintln!("usage: kick <client_id> [reason]"),
+            }
+            true
+        }
+        "groups" => {
+            let sg = c_string(unsafe { tomospeak_core::ts_server_groups(core) });
+            let cg = c_string(unsafe { tomospeak_core::ts_channel_groups(core) });
+            println!("server groups:");
+            for line in sg.lines() {
+                println!("  {line}");
+            }
+            println!("channel groups:");
+            for line in cg.lines() {
+                println!("  {line}");
+            }
+            true
+        }
+        "usergroups" => match rest.parse::<u64>() {
+            Ok(id) => {
+                let sg =
+                    c_string(unsafe { tomospeak_core::ts_user_server_groups(core, id) });
+                let cg = c_string(unsafe { tomospeak_core::ts_user_channel_group(core, id) });
+                println!("server groups of {id}:");
+                for line in sg.lines() {
+                    println!("  {line}");
+                }
+                println!("channel group of {id}: {cg}");
+                true
+            }
+            Err(_) => {
+                eprintln!("usage: usergroups <client_id>");
+                true
+            }
+        },
+        "setsg" => {
+            let mut it = rest.split_whitespace();
+            let clid = it.next().and_then(|s| s.parse::<u64>().ok());
+            let sgid = it.next().and_then(|s| s.parse::<u64>().ok());
+            let mode = it.next();
+            let add = match mode {
+                Some("add") => Some(true),
+                Some("del") => Some(false),
+                _ => None,
+            };
+            match (clid, sgid, add, it.next()) {
+                (Some(clid), Some(sgid), Some(add), None) => {
+                    check(
+                        core,
+                        unsafe {
+                            tomospeak_core::ts_set_user_server_group(core, clid, sgid, add)
+                        },
+                        "setsg",
+                    );
+                }
+                _ => eprintln!("usage: setsg <client_id> <server_group_id> <add|del>"),
+            }
+            true
+        }
+        "setcg" => {
+            let mut it = rest.split_whitespace();
+            let clid = it.next().and_then(|s| s.parse::<u64>().ok());
+            let cgid = it.next().and_then(|s| s.parse::<u64>().ok());
+            match (clid, cgid, it.next()) {
+                (Some(clid), Some(cgid), None) => {
+                    check(
+                        core,
+                        unsafe { tomospeak_core::ts_set_user_channel_group(core, clid, cgid) },
+                        "setcg",
+                    );
+                }
+                _ => eprintln!("usage: setcg <client_id> <channel_group_id>"),
+            }
+            true
+        }
+        "perms" => match rest.parse::<u64>() {
+            Ok(id) => {
+                check(
+                    core,
+                    unsafe { tomospeak_core::ts_request_user_permissions(core, id) },
+                    "perms",
+                );
+                true
+            }
+            Err(_) => {
+                eprintln!("usage: perms <client_id>");
+                true
+            }
+        },
+        "desc" => {
+            let mut it = rest.splitn(2, char::is_whitespace);
+            let clid = it.next().and_then(|s| s.parse::<u64>().ok());
+            match clid {
+                Some(clid) => {
+                    let text = it.next().unwrap_or("").trim_start();
+                    let text = cstr(text);
+                    check(
+                        core,
+                        unsafe {
+                            tomospeak_core::ts_set_client_description(
+                                core,
+                                clid,
+                                text.as_ptr(),
+                            )
+                        },
+                        "desc",
+                    );
+                }
+                None => eprintln!("usage: desc <client_id> <text>"),
+            }
+            true
+        }
+        "identities" => {
+            let active = c_string(unsafe { tomospeak_core::ts_identity_active(core) });
+            let ids = c_string(unsafe { tomospeak_core::ts_identities(core) });
+            println!("identities (active: {active}):");
+            for line in ids.lines() {
+                println!("  {line}");
+            }
+            true
+        }
+        "mkidentity" => {
+            if rest.is_empty() {
+                eprintln!("usage: mkidentity <name>");
+            } else {
+                let name = cstr(rest);
+                check(
+                    core,
+                    unsafe { tomospeak_core::ts_identity_create(core, name.as_ptr()) },
+                    "mkidentity",
+                );
+            }
+            true
+        }
+        "delidentity" => {
+            if rest.is_empty() {
+                eprintln!("usage: delidentity <name>");
+            } else {
+                let name = cstr(rest);
+                check(
+                    core,
+                    unsafe { tomospeak_core::ts_identity_delete(core, name.as_ptr()) },
+                    "delidentity",
+                );
+            }
+            true
+        }
+        "selidentity" => {
+            if rest.is_empty() {
+                eprintln!("usage: selidentity <name>");
+            } else {
+                let name = cstr(rest);
+                check(
+                    core,
+                    unsafe { tomospeak_core::ts_identity_select(core, name.as_ptr()) },
+                    "selidentity",
+                );
+            }
+            true
+        }
+        "uid" => {
+            if rest.is_empty() {
+                eprintln!("usage: uid <name>");
+            } else {
+                let name = cstr(rest);
+                let uid =
+                    c_string(unsafe { tomospeak_core::ts_identity_uid(core, name.as_ptr()) });
+                println!("{rest}: {uid}");
             }
             true
         }

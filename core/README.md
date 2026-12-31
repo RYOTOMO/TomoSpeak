@@ -117,11 +117,12 @@ still change. Things this crate deliberately does not implement yet:
    `UserUpdated` is left for a later phase.
 3. **DSP UI switches** — the Qt UI's DSP toggles/placeholders have no
    protocol counterpart in this core yet.
-4. **Identity persistence** — a fresh identity is generated per connection.
-   Saving/loading identities (so the server recognises the user) is planned
-   for a later phase (`ConnectOptions::identity`).
-5. **File transfer, server groups, permissions, ban lists, whispers** —
-   outside the current ABI contract.
+4. **Permissions** — only a read-only view of a user's explicit permissions
+   (`clientpermlist -permsid`, delivered as `TsEvent_UserPermissions`) is
+   implemented; editing permission assignments, channel/group permission
+   lists and privilege keys are not part of the ABI yet.
+5. **File transfer, ban lists, whispers** — outside the current ABI
+   contract.
 6. **Upstream quirks observed while integrating** (for reference, not bugs on
    our side):
    * tsclientlib does **not** request the channel/client lists itself after
@@ -169,6 +170,60 @@ still change. Things this crate deliberately does not implement yet:
 * **Self-mute**: `ts_set_input_mute` / `ts_set_output_mute` always update
   the local audio flags immediately (so they work disconnected) and also send
   the corresponding `clientupdate` command when connected.
+
+## Protocol layer (M3): groups, permissions & identities
+
+* **Groups flow**: after connecting `initialize_server_state` sends
+  `servergrouplist` and `channelgrouplist` (in addition to `channellist` and
+  `channelsubscribeall`). Both responses are handled by tsclientlib's
+  bookkeeping and populate `state.server_groups` / `state.channel_groups`.
+  After every `BookEvents` batch the connection task rebuilds two cached
+  vectors `(id, name)` from the book state; `notifyclientupdated` group
+  changes (`ClientServerGroup`, `ClientChannelGroup`) are also book events,
+  so `user_meta` (database id, server group ids, channel group id) is synced
+  in the user-building path. When a client's server group set changes,
+  `TsEvent_UserGroups` is emitted alongside `TsEvent_UserUpdated`. The
+  caches are cleared when the connection ends.
+* **ABI queries**: `ts_server_groups` / `ts_channel_groups` return cached
+  `"id\tname"` lines; `ts_user_server_groups` / `ts_user_channel_group`
+  resolve the cached ids to names (unknown ids fall back to `"id\t(id)"`).
+  `ts_set_user_server_group` / `ts_set_user_channel_group` resolve the
+  client's `cldbid` (and current channel for the channel group) from the
+  book state and send `servergroupaddclient`/`servergroupdelclient` or
+  `setclientchannelgroup`. Unknown client ids fail with "unknown client id".
+* **Permissions flow**: `ts_request_user_permissions` looks up the client's
+  database id, records `cldbid -> clid` in `pending_perms` and sends
+  `clientpermlist` with `-permsid` (no return code). The response is not
+  book-mapped, so it arrives as `SyncStreamItem::MessageEvent(InMessage::ClientPermList)`.
+  `handle_message_event` matches the pending client, formats each part as
+  `"name = value"` (using `permsid`, falling back to the numeric permission
+  id) with ` (negated)` / ` (skip)` suffixes, and dispatches one
+  `TsEvent_UserPermissions` with the user's `target_id`. Extras without a
+  pending request are ignored. Errors to commands sent without a return code
+  arrive as `InMessage::CommandError` (already surfaced as `TsEvent_Error`,
+  or suppressed inside the connect grace window for the auto-fetched group
+  lists).
+* **Identity store**: `<dir>/identities.json` holds
+  `{"active": name, "identities": {name: {key, counter, max_counter}}}` (the
+  `Identity` serde representation; `key` is the base64 private key). The
+  default dir is `$XDG_CONFIG_HOME/tomospeak` or `~/.config/tomospeak`, and
+  `ts_identity_set_dir` reloads from another dir (`NULL` restores the
+  default). Saves are atomic (temp file + rename), the file is mode `0600`
+  and the directory is created `0700`; missing or corrupt files are logged
+  and replaced by a fresh store containing one identity `default`. Key
+  material is never logged. `ts_connect` clones the active identity into
+  `ConnectOptions::identity`; when a connection ends, the possibly
+  bumped counter/level from `con.get_options().get_identity()` is written
+  back to the active identity. `ts_identity_create` rejects empty/duplicate
+  names and selects the new identity; `ts_identity_delete` rejects the last
+  remaining identity and re-selects another when deleting the active one.
+* **Changed signatures (M3)**: `ts_enter_channel(core, channel_id, password)`
+  sends an optional channel password; `ts_edit_channel(core, channel_id,
+  name, topic, password)` treats NULL as unchanged and an empty password as
+  clearing the password (`channel_flag_password=0` + empty password);
+  `ts_set_client_description(core, client_id, description)` targets the own
+  client for `client_id == 0` and the given client otherwise. New event
+  kinds: `TsEvent_UserGroups` (12) and `TsEvent_UserPermissions` (13).
 
 ## ABI notes after M1 integration
 
@@ -225,8 +280,9 @@ protocol commands through the tracing logger.
 
 ```sh
 cargo build --bin tscli
-./target/debug/tscli --addr host[:port] [--nick xxx] [--password xxx] [--log-commands]
+./target/debug/tscli --addr host[:port] [--nick xxx] [--password xxx] [--identity-dir dir] [--log-commands]
 ./target/debug/tscli --audio-probe   # no connection: lists devices, prints MicLevel for ~2 s
+./target/debug/tscli --identity-dir /tmp/tsid   # no --addr = offline: identity/group commands
 ```
 
 Every event is printed to stdout, e.g.
@@ -248,14 +304,25 @@ poke <client_id>        poke a user
 msg <text>              send a message to the current channel
 pm <client_id> <text>   send a private message
 nick <new nickname>     change your nickname
-enter <channel_id>      move into a channel
+enter <channel_id> [password]  move into a channel
 create <name>           create a channel in the root
 delete <channel_id>     delete a channel
+desc <clid> <text>      set a client description (0 = own client)
 mute / unmute           toggle your own input mute
 away / back             set/clear away
 volume <id> <db>        local playback volume of one user (-60..+30 dB)
 muteuser <id>           locally mute one user (volume 0)
 kick <id> [reason]      kick a user from the server
+groups                  print server/channel group lists
+usergroups <id>         print a user's server/channel groups
+setsg <clid> <sgid> <add|del>  add/remove a user's server group
+setcg <clid> <cgid>     set a user's channel group
+perms <clid>            request a user's explicit permissions
+identities              list identities (works offline)
+mkidentity <name>       create + select an identity (works offline)
+delidentity <name>      delete an identity (works offline)
+selidentity <name>      select the active identity (works offline)
+uid <name>              print an identity's TeamSpeak unique id (works offline)
 quit                    disconnect and exit
 help                    list commands
 ```
