@@ -233,6 +233,10 @@ fn main() {
     }
 
     if !args.addr.is_empty() {
+        // `--log-commands` is forwarded to the core via the env knob it reads.
+        if args.log_commands {
+            std::env::set_var("TS_TOMOSPEAK_LOG_COMMANDS", "1");
+        }
         let addr = cstr(&args.addr);
         let nick = cstr(&args.nick);
         let password = args.password.as_deref().map(cstr);
