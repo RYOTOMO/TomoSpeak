@@ -183,16 +183,21 @@ impl NotificationQueue {
     }
 
     /// Mix queued notification samples additively into a stereo 48 kHz
-    /// buffer and clamp the result to -1..1.
-    pub(crate) fn mix_into(&mut self, buf: &mut [f32]) {
+    /// buffer scaled by `gain` (0..1) and clamp the result to -1..1.
+    pub(crate) fn mix_into(&mut self, buf: &mut [f32], gain: f32) {
         if self.items.is_empty() || buf.is_empty() {
             return;
         }
+        let gain = if gain.is_nan() {
+            0.0
+        } else {
+            gain.clamp(0.0, 1.0)
+        };
         for item in self.items.iter_mut() {
             let remaining = item.samples.len().saturating_sub(item.pos);
             let take = remaining.min(buf.len());
             for (i, dst) in buf.iter_mut().take(take).enumerate() {
-                *dst += item.samples[item.pos + i];
+                *dst += item.samples[item.pos + i] * gain;
             }
             item.pos += take;
         }
@@ -403,7 +408,7 @@ mod tests {
 
         // Re-triggering b replaces it (restarts from position 0).
         let mut buf = vec![0.0f32; 4];
-        queue.mix_into(&mut buf);
+        queue.mix_into(&mut buf, 1.0);
         assert!((buf[0] - 0.5).abs() < 1e-6, "b + c mixed");
         let new_clip = Arc::new(vec![0.5f32; 16]);
         queue.push("b".into(), new_clip);
@@ -418,8 +423,31 @@ mod tests {
         queue.push("a".into(), Arc::new(vec![0.8f32; 4]));
         queue.push("b".into(), Arc::new(vec![0.8f32; 4]));
         let mut buf = vec![0.0f32; 4];
-        queue.mix_into(&mut buf);
+        queue.mix_into(&mut buf, 1.0);
         assert!(buf.iter().all(|&s| (s - 1.0).abs() < 1e-6));
         assert_eq!(queue.len(), 0, "finished clips are removed");
+    }
+
+    #[test]
+    fn queue_mix_applies_volume_gain_and_clamps() {
+        let mut queue = NotificationQueue::new();
+        queue.push("a".into(), Arc::new(vec![0.8f32; 4]));
+        let mut buf = vec![0.1f32; 4];
+        queue.mix_into(&mut buf, 0.5);
+        assert!(buf.iter().all(|&s| (s - 0.5).abs() < 1e-6), "0.1 + 0.8*0.5");
+        // Out-of-range and NaN gains are sanitized.
+        queue.push("b".into(), Arc::new(vec![0.5f32; 4]));
+        let mut buf = vec![0.0f32; 4];
+        queue.mix_into(&mut buf, 2.0);
+        assert!(
+            buf.iter().all(|&s| (s - 0.5).abs() < 1e-6),
+            "clamped to 1.0"
+        );
+        queue.push("c".into(), Arc::new(vec![0.5f32; 4]));
+        let mut buf = vec![0.0f32; 4];
+        queue.mix_into(&mut buf, f32::NAN);
+        assert!(buf.iter().all(|&s| s == 0.0), "NaN treated as silent");
+        // Silent volume still consumes the clip so it does not replay later.
+        assert_eq!(queue.len(), 0);
     }
 }

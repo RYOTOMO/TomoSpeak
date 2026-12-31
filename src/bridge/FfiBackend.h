@@ -39,6 +39,7 @@ public:
     void setDuckDb(float db) override;
     void setNotificationDir(const QString& dir) override;
     void playNotification(const QString& event) override;
+    void setNotificationVolume(float volume) override;
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }

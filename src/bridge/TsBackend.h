@@ -90,6 +90,8 @@ public:
     /* 通知音效（M4）：TeamSpeak 音效包目录（空 = 关闭）与事件播放 */
     virtual void setNotificationDir(const QString& dir) = 0;
     virtual void playNotification(const QString& event) = 0;
+    /* 通知音效音量（0..1，M4） */
+    virtual void setNotificationVolume(float volume) = 0;
 
 public slots:
     virtual void enterChannel(quint64 channelId, const QString& password = QString()) = 0;

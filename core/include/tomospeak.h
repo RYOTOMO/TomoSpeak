@@ -214,6 +214,9 @@ int ts_set_notification_dir(TsCore* core, const char* dir);
 /* Play "<dir>/<event>.wav" once (event without extension). Errors are
  * silent by design: notifications must never disturb the client. */
 void ts_play_notification(TsCore* core, const char* event);
+/* Scale notification playback volume: 0.0 = silent, 1.0 = full (default),
+ * clamped to 0..1; NaN is ignored. */
+void ts_set_notification_volume(TsCore* core, float volume);
 
 /* Queries ---------------------------------------------------------------*/
 /* Own client id (0 while unknown / not connected). */

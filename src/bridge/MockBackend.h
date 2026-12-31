@@ -35,6 +35,7 @@ public:
     void setDuckDb(float db) override { m_duckDb = db; }
     void setNotificationDir(const QString& dir) override { m_notifyDir = dir; }
     void playNotification(const QString& event) override { Q_UNUSED(event); }
+    void setNotificationVolume(float volume) override { m_notifyVolume = volume; }
 
     QList<TsChannelInfo> channels() const override { return m_channels; }
     QList<TsUserInfo> users() const override { return m_users; }
@@ -111,4 +112,5 @@ private:
     bool m_dspEcho = false;
     float m_duckDb = 0.f;
     QString m_notifyDir;
+    float m_notifyVolume = 1.f;
 };

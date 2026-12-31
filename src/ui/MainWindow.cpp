@@ -259,9 +259,11 @@ MainWindow::MainWindow(QWidget* parent)
     connect(m_backend, &TsBackend::micLevel, m_gate, &GateSlider::setLevel);
     connect(m_backend, &TsBackend::errorOccurred, this, [this](const QString& t) { toast(t); });
 
-    /* 通知音效：核心创建后立刻设置音效包目录 */
+    /* 通知音效：核心创建后立刻设置音效包目录与音量 */
     if (m_settings.value(QStringLiteral("sounds/enabled"), true).toBool())
         m_backend->setNotificationDir(m_settings.value(QStringLiteral("sounds/dir")).toString());
+    const int notifyVol = qBound(0, m_settings.value(QStringLiteral("sounds/volume"), 80).toInt(), 100);
+    m_backend->setNotificationVolume(notifyVol / 100.0f);
 
     rebuildChannels();
     rebuildUsers();
@@ -1550,6 +1552,31 @@ void MainWindow::buildSettingsDialog() {
     soundLay->addWidget(browseBtn, 0);
     soundLay->addWidget(testBtn, 0);
     genLay->addWidget(soundRow);
+    /* 通知音量：只放在设置页，滑块 0-100% 实时生效并持久化 */
+    const int notifyVol = qBound(0, m_settings.value(QStringLiteral("sounds/volume"), 80).toInt(), 100);
+    auto* volRow = new QWidget(m_settingsDialog);
+    auto* volLay = new QHBoxLayout(volRow);
+    volLay->setContentsMargins(0, 0, 0, 0);
+    volLay->setSpacing(6);
+    auto* volLabel = new QLabel(QStringLiteral("通知音量"), volRow);
+    auto* volSlider = new QSlider(Qt::Horizontal, volRow);
+    volSlider->setRange(0, 100);
+    volSlider->setSingleStep(5);
+    volSlider->setPageStep(10);
+    volSlider->setValue(notifyVol);
+    volSlider->setToolTip(QStringLiteral("通知音效播放音量（0% = 静音，100% = 原始音量）"));
+    auto* volPct = new QLabel(QStringLiteral("%1%").arg(notifyVol), volRow);
+    volPct->setFixedWidth(42);
+    volPct->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    connect(volSlider, &QSlider::valueChanged, this, [this, volPct](int v) {
+        volPct->setText(QStringLiteral("%1%").arg(v));
+        m_settings.setValue(QStringLiteral("sounds/volume"), v);
+        m_backend->setNotificationVolume(v / 100.0f);
+    });
+    volLay->addWidget(volLabel, 0);
+    volLay->addWidget(volSlider, 1);
+    volLay->addWidget(volPct, 0);
+    genLay->addWidget(volRow);
     genLay->addStretch(1);
 
     /* 音频 */

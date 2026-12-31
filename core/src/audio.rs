@@ -427,6 +427,8 @@ pub(crate) struct AudioEngineShared {
     /// into the playback stream.
     notification_dir: Mutex<Option<PathBuf>>,
     notifications: Arc<Mutex<NotificationQueue>>,
+    /// Notification playback gain in 0..1 (f32 bits).
+    notification_volume_bits: AtomicU32,
     /// Per user playback volume/mute, applied to new and existing queues.
     user_settings: Mutex<HashMap<u64, UserSetting>>,
     /// Incoming audio mixer, filled by the connection task, drained by the
@@ -445,6 +447,10 @@ impl AudioEngineShared {
 
     fn duck_db(&self) -> f32 {
         f32::from_bits(self.duck_db_bits.load(Ordering::Relaxed))
+    }
+
+    fn notification_volume(&self) -> f32 {
+        f32::from_bits(self.notification_volume_bits.load(Ordering::Relaxed))
     }
 
     /// Own client id (0 when unknown/disconnected).
@@ -905,7 +911,7 @@ impl PlaybackState {
             self.duck.process(&mut self.pull, 2, target);
             // Notification sounds mix additively into the output mix.
             if let Ok(mut notifications) = engine.notifications.lock() {
-                notifications.mix_into(&mut self.pull);
+                notifications.mix_into(&mut self.pull, engine.notification_volume());
             }
             if engine.echo_cancellation.load(Ordering::Relaxed) {
                 if let Ok(mut echo) = engine.echo.lock() {
@@ -982,6 +988,7 @@ impl AudioEngine {
             talking: Mutex::new(TalkingTracker::new()),
             notification_dir: Mutex::new(None),
             notifications: Arc::new(Mutex::new(NotificationQueue::new())),
+            notification_volume_bits: AtomicU32::new(1.0f32.to_bits()),
             user_settings: Mutex::new(HashMap::new()),
             handler: Arc::new(Mutex::new(AudioHandler::new())),
             host: pick_host(),
@@ -1149,6 +1156,17 @@ impl AudioEngine {
         if let Ok(mut slot) = self.shared.notification_dir.lock() {
             *slot = path;
         }
+    }
+
+    /// Set the notification playback gain (0..1, default 1.0). NaN ignored.
+    pub(crate) fn set_notification_volume(&self, volume: f32) {
+        if volume.is_nan() {
+            return;
+        }
+        let volume = volume.clamp(0.0, 1.0);
+        self.shared
+            .notification_volume_bits
+            .store(volume.to_bits(), Ordering::Relaxed);
     }
 
     /// Queue `"<dir>/<event>.wav"` for playback. Never blocks: sanitizing and

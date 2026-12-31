@@ -909,6 +909,20 @@ pub unsafe extern "C" fn ts_play_notification(core: *mut TsCore, event: *const c
     }
 }
 
+/// Set notification playback volume (0.0 = silent, 1.0 = full, clamped;
+/// NaN ignored). Defaults to 1.0.
+///
+/// # Safety
+/// `core` must be a valid core handle.
+#[no_mangle]
+pub unsafe extern "C" fn ts_set_notification_volume(core: *mut TsCore, volume: f32) {
+    if let Some(core) = core.as_ref() {
+        if let Some(engine) = core.inner.audio() {
+            engine.set_notification_volume(volume);
+        }
+    }
+}
+
 // ---------------------------------------------------------------------------
 // Group formatting helpers (also unit-tested)
 // ---------------------------------------------------------------------------

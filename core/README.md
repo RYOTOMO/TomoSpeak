@@ -305,11 +305,14 @@ cancellation OFF, ducking 0 dB.
   conversion, clamped to -1..1. Output mute still zeroes the whole output
   callback (no special case). Works while disconnected; the core stays dumb
   about which UI event maps to which sound name.
+* `ts_set_notification_volume(core, volume)` scales notification playback
+  gain in `0..1` (default `1.0`, clamped; NaN ignored). Applied at mix time,
+  so changing it also affects an already playing clip immediately.
 * **New FFI (M4)**: `ts_set_noise_reduction`,
   `ts_set_transient_suppression`, `ts_set_echo_cancellation`,
   `ts_set_playback_duck_db`, `ts_set_notification_dir`,
-  `ts_play_notification` — all NULL-safe; header and static library now have
-  50 matching exported functions.
+  `ts_play_notification`, `ts_set_notification_volume` — all NULL-safe;
+  header and static library now have 51 matching exported functions.
 
 ## ABI notes after M1 integration
 
@@ -408,6 +411,7 @@ perms <clid>            request a user's explicit permissions
 dsp <noise|transient|echo> <on|off>  toggle capture DSP / echo cancellation
 duck <db>               playback ducking while transmitting (0..40 dB)
 notify <event>          play "<event>.wav" from the --notify-dir soundpack
+notifyvol <0..1>        set notification playback gain (0 = silent, 1 = full)
 identities              list identities (works offline)
 mkidentity <name>       create + select an identity (works offline)
 delidentity <name>      delete an identity (works offline)

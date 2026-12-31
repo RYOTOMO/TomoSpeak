@@ -312,6 +312,11 @@ void FfiBackend::playNotification(const QString& event) {
     ts_play_notification(m_core, e.constData());
 }
 
+void FfiBackend::setNotificationVolume(float volume) {
+    if (m_core)
+        ts_set_notification_volume(m_core, volume);
+}
+
 void FfiBackend::enterChannel(quint64 channelId, const QString& password) {
     if (!m_core)
         return;

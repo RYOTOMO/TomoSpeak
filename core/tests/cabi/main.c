@@ -192,7 +192,11 @@ int main(void)
         fclose(f);
 
         assert(ts_set_notification_dir(core, tmp_dir) == 0);
+        ts_set_notification_volume(core, 0.5f);
         ts_play_notification(core, "ping");
+        ts_set_notification_volume(core, 0.0f);
+        ts_play_notification(core, "ping");
+        ts_set_notification_volume(core, 999.0f); /* clamped */
         ts_play_notification(core, "no_such_sound_xyz"); /* missing: silent */
         ts_play_notification(core, "../ping");           /* rejected stem */
         ts_play_notification(core, NULL);
@@ -219,6 +223,7 @@ int main(void)
     assert(ts_set_notification_dir(NULL, NULL) != 0);
     ts_play_notification(NULL, "ping");
     ts_play_notification(NULL, NULL);
+    ts_set_notification_volume(NULL, 0.5f);
     assert(ts_audio_input_devices(NULL) == NULL);
     assert(ts_audio_output_devices(NULL) == NULL);
     assert(ts_set_audio_input_device(NULL, NULL) != 0);

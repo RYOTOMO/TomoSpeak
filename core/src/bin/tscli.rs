@@ -143,7 +143,7 @@ fn c_string(ptr: *const std::ffi::c_char) -> String {
 }
 
 fn help() {
-    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | dsp <noise|transient|echo> <on|off> | duck <db> | notify <event> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
+    println!("commands: poke <id> | msg <text> | pm <id> <text> | nick <name> | enter <id> [password] | create <name> | delete <id> | desc <clid> <text> | mute | unmute | away | back | volume <id> <db> | muteuser <id> | kick <id> [reason] | groups | usergroups <clid> | setsg <clid> <sgid> <add|del> | setcg <clid> <cgid> | perms <clid> | dsp <noise|transient|echo> <on|off> | duck <db> | notify <event> | notifyvol <0..1> | identities | mkidentity <name> | delidentity <name> | selidentity <name> | uid <name> | quit | help");
 }
 
 struct Args {
@@ -738,6 +738,15 @@ fn handle_line(core: *mut tomospeak_core::TsCore, line: &str) -> bool {
             } else {
                 let event = cstr(rest);
                 unsafe { tomospeak_core::ts_play_notification(core, event.as_ptr()) };
+            }
+            true
+        }
+        "notifyvol" => {
+            match rest.parse::<f32>() {
+                Ok(volume) if (0.0..=1.0).contains(&volume) => {
+                    unsafe { tomospeak_core::ts_set_notification_volume(core, volume) };
+                }
+                _ => eprintln!("usage: notifyvol <0..1>"),
             }
             true
         }
