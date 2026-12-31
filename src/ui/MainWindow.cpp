@@ -16,6 +16,8 @@
 #include <QFormLayout>
 #include <QInputDialog>
 #include <QKeyEvent>
+#include <QKeySequenceEdit>
+#include <QShortcut>
 #include <QGridLayout>
 #include <QHBoxLayout>
 #include <QJsonArray>
@@ -148,6 +150,25 @@ QIcon assetIcon(const QString& fileName) {
     return QFile::exists(path) ? QIcon(path) : QIcon();
 }
 
+/* 可自定义快捷键清单：id 用于 QSettings 键（shortcuts/<id>），seq 为默认组合 */
+struct ShortcutSpec {
+    const char* id;
+    const char* label;
+    const char* seq;
+};
+const ShortcutSpec kShortcutSpecs[] = {
+    {"disconnect", "断开连接（退出服务器）", "Ctrl+D"},
+    {"mic_mute", "麦克风静音开关", "Ctrl+M"},
+    {"spk_mute", "扬声器静音开关", "Ctrl+Shift+M"},
+    {"sidebar", "折叠 / 展开侧栏", "Ctrl+B"},
+    {"settings", "打开设置", "Ctrl+,"},
+    {"ptt", "按键说话（按住期间发送）", "F8"},
+};
+
+QKeyCombination firstKey(const QKeySequence& seq) {
+    return seq.isEmpty() ? QKeyCombination(Qt::Key_unknown) : seq[0];
+}
+
 } // namespace
 
 MainWindow::MainWindow(QWidget* parent)
@@ -158,6 +179,8 @@ MainWindow::MainWindow(QWidget* parent)
     resize(1080, 720);
     setMinimumSize(520, 420);
     setObjectName(QStringLiteral("TomospeakWindow"));
+
+    loadShortcuts();
 
 #ifdef TOMOSPEAK_WITH_CORE
     /* 默认 FfiBackend；TOMOSPEAK_BACKEND=mock 时强制假数据 */
@@ -266,6 +289,7 @@ MainWindow::MainWindow(QWidget* parent)
 
     rootLay->addWidget(rightCol, 1);
     setCentralWidget(central);
+    applyShortcuts();
 
     /* 信号连接 */
     connect(m_backend, &TsBackend::connected, this, &MainWindow::onConnected);
@@ -502,8 +526,13 @@ void MainWindow::refreshConnectButton() {
         return;
     const bool connected = m_backend && m_backend->isConnected();
     m_connectBtn->setText(QString());
-    m_connectBtn->setToolTip(connected ? QStringLiteral("断开连接")
-                                       : QStringLiteral("连接服务器"));
+    const QString discKey =
+        shortcutSeq(QStringLiteral("disconnect")).toString(QKeySequence::NativeText);
+    m_connectBtn->setToolTip(connected
+                                 ? (discKey.isEmpty()
+                                        ? QStringLiteral("断开连接")
+                                        : QStringLiteral("断开连接 (%1)").arg(discKey))
+                                 : QStringLiteral("连接服务器"));
     const QString theme = Theme::instance().current() == QStringLiteral("dark")
                               ? QStringLiteral("dark")
                               : QStringLiteral("light");
@@ -1598,7 +1627,7 @@ void MainWindow::buildAudioPanel() {
     m_pttBtn->setCheckable(true);
     m_pttBtn->setToolTip(QStringLiteral("开启后仍遵循音量门逻辑"));
     connect(m_pttBtn, &QPushButton::toggled, this, [this](bool on) {
-        m_pttBtn->setText(on ? QStringLiteral("按键说话（按住 F8）") : QStringLiteral("按键说话"));
+        refreshPttLabel();
         m_settings.setValue(QStringLiteral("audio/ptt"), on);
         if (!on && m_pttPressed) {
             m_pttPressed = false;
@@ -1608,6 +1637,7 @@ void MainWindow::buildAudioPanel() {
     });
     m_pttBtn->setChecked(m_settings.value(QStringLiteral("audio/ptt"), false).toBool());
     m_backend->setPttEnabled(m_pttBtn->isChecked());
+    refreshPttLabel();
 
     /* 设备下拉：侧边栏与操作面板共用同一数据源 */
     for (auto* combo : {m_panelInDev, m_sideInDev}) {
@@ -2197,16 +2227,52 @@ void MainWindow::buildSettingsDialog() {
     syncPair(dlgOutDev, m_sideOutDev);
     syncPair(dlgOutDev, m_panelOutDev);
 
-    /* 快捷键（诚实展示当前状态） */
+    /* 快捷键（可自定义，写入 QSettings shortcuts/*；应用窗口聚焦时生效） */
     auto* keysLay = makePage(nullptr);
-    keysLay->addWidget(new QLabel(QStringLiteral("当前支持（应用窗口聚焦时有效）："), m_settingsDialog));
-    const QStringList keys = {QStringLiteral("F8 — 按住说话 / 松开停止（需先开启主界面的“按键说话”）")};
-    for (const QString& k : keys) {
-        auto* item = new QLabel(k, m_settingsDialog);
-        item->setObjectName(QStringLiteral("HotkeyRow"));
-        item->setWordWrap(true);
-        keysLay->addWidget(item);
+    keysLay->addWidget(new QLabel(
+        QStringLiteral("应用窗口聚焦时生效；点击输入框后按下新组合键即可修改（退格清空 = 禁用）："),
+        m_settingsDialog));
+    for (const auto& spec : kShortcutSpecs) {
+        const QString id = QString::fromLatin1(spec.id);
+        auto* row = new QWidget(m_settingsDialog);
+        auto* rowLay = new QHBoxLayout(row);
+        rowLay->setContentsMargins(0, 0, 0, 0);
+        rowLay->setSpacing(10);
+        auto* lbl = new QLabel(QString::fromUtf8(spec.label), row);
+        lbl->setWordWrap(true);
+        auto* edit = new QKeySequenceEdit(shortcutSeq(id), row);
+        edit->setObjectName(QStringLiteral("ShortcutEdit"));
+        edit->setMaximumSequenceLength(1);
+        edit->setClearButtonEnabled(true);
+        connect(edit, &QKeySequenceEdit::editingFinished, this, [this, edit, id] {
+            const QKeySequence seq = edit->keySequence();
+            m_shortcutSeqs.insert(id, seq);
+            m_settings.setValue(QStringLiteral("shortcuts/") + id,
+                                seq.toString(QKeySequence::PortableText));
+            applyShortcuts();
+            refreshPttLabel();
+            refreshConnectButton();
+            toast(seq.isEmpty() ? QStringLiteral("已禁用该快捷键")
+                                : QStringLiteral("快捷键已保存：%1")
+                                      .arg(seq.toString(QKeySequence::NativeText)));
+        });
+        rowLay->addWidget(lbl, 1);
+        rowLay->addWidget(edit);
+        keysLay->addWidget(row);
     }
+    auto* resetKeys = new QPushButton(QStringLiteral("恢复默认快捷键"), m_settingsDialog);
+    connect(resetKeys, &QPushButton::clicked, this, [this] {
+        for (const auto& spec : kShortcutSpecs)
+            m_settings.remove(QStringLiteral("shortcuts/") + QString::fromLatin1(spec.id));
+        loadShortcuts();
+        applyShortcuts();
+        refreshPttLabel();
+        refreshConnectButton();
+        buildSettingsDialog();
+        m_settingsDialog->show();
+        toast(QStringLiteral("快捷键已恢复默认"));
+    });
+    keysLay->addWidget(resetKeys);
     auto* keysNote = new QLabel(
         QStringLiteral("全局快捷键（应用未聚焦时也响应）尚未实现，需要系统级按键监听支持。"),
         m_settingsDialog);
@@ -2296,6 +2362,77 @@ void MainWindow::playSound(const QString& event) {
     m_backend->playNotification(event);
 }
 
+/* ---------------- 快捷键 ---------------- */
+
+void MainWindow::loadShortcuts() {
+    m_shortcutSeqs.clear();
+    for (const auto& spec : kShortcutSpecs) {
+        const QString id = QString::fromLatin1(spec.id);
+        const QString saved = m_settings
+                                  .value(QStringLiteral("shortcuts/") + id,
+                                         QString::fromLatin1(spec.seq))
+                                  .toString();
+        m_shortcutSeqs.insert(id, QKeySequence(saved, QKeySequence::PortableText));
+    }
+}
+
+QKeySequence MainWindow::shortcutSeq(const QString& id) const {
+    return m_shortcutSeqs.value(id);
+}
+
+bool MainWindow::pttKeyMatches(QKeyEvent* e) const {
+    const QKeyCombination combo = firstKey(shortcutSeq(QStringLiteral("ptt")));
+    return combo.key() != Qt::Key_unknown && combo.key() == e->key() &&
+           combo.keyboardModifiers() == e->modifiers();
+}
+
+/* 重建 QShortcut；按键说话（按住）不走 QShortcut，由 keyPressEvent 处理 */
+void MainWindow::applyShortcuts() {
+    qDeleteAll(m_shortcuts);
+    m_shortcuts.clear();
+    auto bind = [this](const char* id, auto handler) {
+        const QKeySequence seq = shortcutSeq(QString::fromLatin1(id));
+        if (seq.isEmpty())
+            return;
+        auto* sc = new QShortcut(seq, this);
+        sc->setContext(Qt::WindowShortcut);
+        connect(sc, &QShortcut::activated, this, handler);
+        m_shortcuts << sc;
+    };
+    bind("disconnect", [this] {
+        if (m_backend && m_backend->isConnected())
+            m_backend->disconnect();
+    });
+    bind("mic_mute", [this] {
+        if (m_micToggle)
+            m_micToggle->toggle();
+    });
+    bind("spk_mute", [this] {
+        if (m_spkToggle)
+            m_spkToggle->toggle();
+    });
+    bind("sidebar", [this] { toggleSidebar(); });
+    bind("settings", [this] {
+        buildSettingsDialog();
+        m_settingsDialog->show();
+        m_settingsDialog->raise();
+        m_settingsDialog->activateWindow();
+    });
+}
+
+void MainWindow::refreshPttLabel() {
+    if (!m_pttBtn)
+        return;
+    const QString key = shortcutSeq(QStringLiteral("ptt")).toString(QKeySequence::NativeText);
+    m_pttBtn->setText(m_pttBtn->isChecked()
+                          ? QStringLiteral("按键说话（按住 %1）").arg(key)
+                          : QStringLiteral("按键说话"));
+    m_pttBtn->setToolTip(QStringLiteral("开启后按住 %1 发送，仍遵循音量门；可在「设置 → 快捷键」修改")
+                             .arg(key));
+}
+
+/* ---------------- 通用 ---------------- */
+
 void MainWindow::closeEvent(QCloseEvent* e) {
     m_settings.setValue(QStringLiteral("ui/geometry"), saveGeometry());
     m_settings.setValue(QStringLiteral("last/address"), m_addressInput->text().trimmed());
@@ -2315,8 +2452,9 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
     return QMainWindow::eventFilter(obj, e);
 }
 
-/* 按键说话：开启后按住 F8 才发送（仍受音量门限制） */void MainWindow::keyPressEvent(QKeyEvent* e) {
-    if (e->key() == Qt::Key_F8 && m_pttBtn && m_pttBtn->isChecked()) {
+/* 按键说话：开启后按住所配置的按键（默认 F8）才发送（仍受音量门限制） */
+void MainWindow::keyPressEvent(QKeyEvent* e) {
+    if (m_pttBtn && m_pttBtn->isChecked() && pttKeyMatches(e)) {
         if (!e->isAutoRepeat() && !m_pttPressed) {
             m_pttPressed = true;
             m_backend->setPttPressed(true);
@@ -2328,7 +2466,7 @@ bool MainWindow::eventFilter(QObject* obj, QEvent* e) {
 }
 
 void MainWindow::keyReleaseEvent(QKeyEvent* e) {
-    if (e->key() == Qt::Key_F8 && m_pttBtn && m_pttBtn->isChecked()) {
+    if (m_pttBtn && m_pttBtn->isChecked() && pttKeyMatches(e)) {
         if (!e->isAutoRepeat() && m_pttPressed) {
             m_pttPressed = false;
             m_backend->setPttPressed(false);
