@@ -373,8 +373,7 @@ MainWindow::MainWindow(QWidget* parent)
     }
 }
 
-/* 内置音效包（assets/sounds，拷贝自 TeamSpeak 3 客户端默认音效包）；
- * 设置里指向了有效自定义目录时优先使用 */
+/* 内置音效包（assets/sounds，视构建分支可能存在或不存在）；设置里指向了有效自定义目录时优先使用 */
 QString MainWindow::effectiveSoundDir() {
     const QString dir = m_settings.value(QStringLiteral("sounds/dir")).toString();
     if (!dir.isEmpty() && QFile::exists(dir + QStringLiteral("/connected.wav")))
@@ -1038,7 +1037,7 @@ void MainWindow::rebuildUsers() {
         if (u.channelId == cur)
             curIds.insert(u.id);
     if (m_channelUsersSeeded && m_backend->isConnected() && !m_suppressPresenceSounds) {
-        /* TS3 音效包没有裸的 switched_* 文件，用 neutral_ 前缀版本 */
+        /* 音效包普遍只有 neutral_ 前缀的 switched_* 文件 */
         for (quint64 id : curIds)
             if (!m_lastChannelUsers.contains(id))
                 playSound(QStringLiteral("neutral_switched_tocurrentchannel"));
@@ -2088,8 +2087,8 @@ void MainWindow::buildSettingsDialog() {
     genLay->addWidget(autoConn);
     genLay->addWidget(new QLabel(QStringLiteral("默认服务器在地址栏左侧的服务器名按钮中设置。"), m_settingsDialog));
 
-    /* 通知音效（M4）：TeamSpeak 音效包 */
-    genLay->addWidget(new QLabel(QStringLiteral("通知音效（复用 TeamSpeak 音效包的 wav）"), m_settingsDialog));
+    /* 通知音效：wav 文件名与事件同名，目录可自选 */
+    genLay->addWidget(new QLabel(QStringLiteral("通知音效（wav 文件名与事件同名）"), m_settingsDialog));
     auto* soundRow = new QWidget(m_settingsDialog);
     auto* soundLay = new QHBoxLayout(soundRow);
     soundLay->setContentsMargins(0, 0, 0, 0);
@@ -2098,7 +2097,7 @@ void MainWindow::buildSettingsDialog() {
     soundEn->setObjectName(QStringLiteral("DspCheck"));
     soundEn->setChecked(m_settings.value(QStringLiteral("sounds/enabled"), true).toBool());
     auto* soundDirEdit = new QLineEdit(soundRow);
-    soundDirEdit->setPlaceholderText(QStringLiteral("内置音效包（assets/sounds）；可手动指定其他目录"));
+    soundDirEdit->setPlaceholderText(QStringLiteral("留空使用内置音效包（assets/sounds，若存在）；也可指定其他 wav 目录"));
     soundDirEdit->setText(effectiveSoundDir());
     auto* browseBtn = new QPushButton(QStringLiteral("…"), soundRow);
     browseBtn->setFixedWidth(36);
