@@ -612,13 +612,13 @@ QPushButton:disabled {
 #Sidebar[collapsed="false"] {
     background-color: @mantle@;
     border: none;
-    padding: 10px 8px;
+    padding: 10px 4px;
 }
 
 #Sidebar[collapsed="true"] {
     background-color: @mantle@;
     border: none;
-    padding: 10px 4px;
+    padding: 10px 2px;
 }
 
 /* ---------- 用户行 ---------- */

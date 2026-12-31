@@ -806,11 +806,11 @@ void MainWindow::buildSidebar() {
     m_sidebar = new QWidget(this);
     m_sidebar->setObjectName(QStringLiteral("Sidebar"));
     m_sidebar->setProperty("collapsed", "false");
-    m_sidebar->setFixedWidth(300);
+    m_sidebar->setFixedWidth(210);
     m_sidebar->setAttribute(Qt::WA_StyledBackground, true);
 
     auto* lay = new QVBoxLayout(m_sidebar);
-    lay->setContentsMargins(8, 8, 8, 8);
+    lay->setContentsMargins(6, 8, 6, 8);
     lay->setSpacing(8);
 
     m_collapseBtn = new QPushButton(m_sidebar);
@@ -917,7 +917,7 @@ void MainWindow::toggleSidebar() {
     m_collapseBtn->setText(m_collapsed ? QStringLiteral("»") : QStringLiteral("«"));
     m_sideInDev->setVisible(!m_collapsed);
     m_sideOutDev->setVisible(!m_collapsed);
-    m_sidebar->setFixedWidth(m_collapsed ? 64 : 300);
+    m_sidebar->setFixedWidth(m_collapsed ? 56 : 210);
     /* 折叠态：设置按钮排在展开按钮正下方，两者与头像/静音图标水平居中对齐 */
     m_topRowGrid->removeWidget(m_settingsBtn);
     if (m_collapsed) {
