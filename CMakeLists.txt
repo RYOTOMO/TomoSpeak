@@ -42,9 +42,18 @@ if(TOMOSPEAK_WITH_CORE)
         VERBATIM
     )
     add_library(tomospeak_core STATIC IMPORTED GLOBAL)
+    # Windows MSVC: rustc names the staticlib "tomospeak_core.lib"; elsewhere
+    # it is "libtomospeak_core.a"
+    if(WIN32)
+        set(TOMOSPEAK_CORE_LIB
+            ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/tomospeak_core.lib)
+    else()
+        set(TOMOSPEAK_CORE_LIB
+            ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a)
+    endif()
     set_target_properties(tomospeak_core PROPERTIES
-        IMPORTED_LOCATION ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a
-        IMPORTED_LOCATION_RELEASE ${CMAKE_CURRENT_SOURCE_DIR}/core/target/release/libtomospeak_core.a
+        IMPORTED_LOCATION ${TOMOSPEAK_CORE_LIB}
+        IMPORTED_LOCATION_RELEASE ${TOMOSPEAK_CORE_LIB}
     )
     add_dependencies(tomospeak_core core_build)
     target_compile_definitions(tomospeak PRIVATE TOMOSPEAK_WITH_CORE=1)
