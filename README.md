@@ -17,6 +17,8 @@ styles/               app.qss.template（占位符模板）+ theme-light/dark.js
 assets/fonts/         Inter Variable（OFL 许可）
 assets/icons/         麦克风/扬声器静音按钮图标（由 GNOME Adwaita 主题 symbolic
                       图标重着色渲染，LGPL 3.0 许可，48px PNG）
+assets/sounds/        通知音效（拷贝自 TeamSpeak 3 客户端默认音效包，
+                      版权归 TeamSpeak Systems——仅限本地个人使用，请勿再分发）
 ```
 
 ## 构建运行

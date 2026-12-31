@@ -309,9 +309,9 @@ MainWindow::MainWindow(QWidget* parent)
         updateWhisperUi();
     });
 
-    /* 通知音效：核心创建后立刻设置音效包目录与音量 */
-    if (m_settings.value(QStringLiteral("sounds/enabled"), true).toBool())
-        m_backend->setNotificationDir(m_settings.value(QStringLiteral("sounds/dir")).toString());
+    /* 通知音效：内置音效包（assets/sounds），核心创建后立刻设置目录与音量 */
+    const bool soundEnabled = m_settings.value(QStringLiteral("sounds/enabled"), true).toBool();
+    m_backend->setNotificationDir(soundEnabled ? effectiveSoundDir() : QString());
     const int notifyVol = qBound(0, m_settings.value(QStringLiteral("sounds/volume"), 80).toInt(), 100);
     m_backend->setNotificationVolume(notifyVol / 100.0f);
 
@@ -371,6 +371,19 @@ MainWindow::MainWindow(QWidget* parent)
             m_backend->connectToServer(addr, m_nickEdit->text(), pw);
         });
     }
+}
+
+/* 内置音效包（assets/sounds，拷贝自 TeamSpeak 3 客户端默认音效包）；
+ * 设置里指向了有效自定义目录时优先使用 */
+QString MainWindow::effectiveSoundDir() {
+    const QString dir = m_settings.value(QStringLiteral("sounds/dir")).toString();
+    if (!dir.isEmpty() && QFile::exists(dir + QStringLiteral("/connected.wav")))
+        return dir;
+    QString bundled = QDir(QCoreApplication::applicationDirPath())
+                          .absoluteFilePath(QStringLiteral("assets/sounds"));
+    if (!QFile::exists(bundled + QStringLiteral("/connected.wav")))
+        bundled = QStringLiteral(TOMOSPEAK_SOURCE_DIR "/assets/sounds");
+    return QFile::exists(bundled + QStringLiteral("/connected.wav")) ? bundled : QString();
 }
 
 void MainWindow::loadSettings() {
@@ -2081,13 +2094,13 @@ void MainWindow::buildSettingsDialog() {
     soundEn->setObjectName(QStringLiteral("DspCheck"));
     soundEn->setChecked(m_settings.value(QStringLiteral("sounds/enabled"), true).toBool());
     auto* soundDirEdit = new QLineEdit(soundRow);
-    soundDirEdit->setPlaceholderText(QStringLiteral("TeamSpeak 音效包路径，如 …\\TeamSpeak 3 Client\\sound\\default"));
-    soundDirEdit->setText(m_settings.value(QStringLiteral("sounds/dir")).toString());
+    soundDirEdit->setPlaceholderText(QStringLiteral("内置音效包（assets/sounds）；可手动指定其他目录"));
+    soundDirEdit->setText(effectiveSoundDir());
     auto* browseBtn = new QPushButton(QStringLiteral("…"), soundRow);
     browseBtn->setFixedWidth(36);
     connect(browseBtn, &QPushButton::clicked, this, [this, soundDirEdit] {
         const QString dir = QFileDialog::getExistingDirectory(
-            this, QStringLiteral("选择 TeamSpeak 音效包目录"), soundDirEdit->text());
+            this, QStringLiteral("选择音效包目录"), soundDirEdit->text());
         if (!dir.isEmpty())
             soundDirEdit->setText(dir);
     });
@@ -2273,12 +2286,9 @@ void MainWindow::resizeEvent(QResizeEvent* e) {
     positionToast();
 }
 
-/* 通知音效（M4）：读取开关与音效包目录后交给 backend（core 混音播放） */
+/* 通知音效（M4）：开关交给设置；目录已在启动/设置时交给 backend */
 void MainWindow::playSound(const QString& event) {
     if (!m_settings.value(QStringLiteral("sounds/enabled"), true).toBool())
-        return;
-    const QString dir = m_settings.value(QStringLiteral("sounds/dir")).toString();
-    if (dir.isEmpty())
         return;
     m_backend->playNotification(event);
 }

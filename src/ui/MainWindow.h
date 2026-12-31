@@ -88,6 +88,7 @@ private:
     void refreshMuteIcons();
     void refreshConnectButton();
     void showContactsDialog();
+    QString effectiveSoundDir();
 
     /* --- 私语（M5） --- */
     void showWhisperDialog();
