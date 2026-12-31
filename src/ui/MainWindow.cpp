@@ -60,21 +60,26 @@ QIcon makeIcon(std::function<void(QPainter&, const QRect&, const QColor&)> paint
     return QIcon(pm);
 }
 
-QIcon micIcon(bool muted) {
+QIcon micIcon(bool muted, bool checked) {
+    const QColor c = Theme::instance().color(checked ? QStringLiteral("base")
+                                                     : QStringLiteral("subtext0"));
     auto paint = [](QPainter& p, const QRect& r, const QColor& c) {
+        const int cx = r.center().x();
+        const int capTop = r.top() + 1;
+        const int capH = r.height() * 0.42;
+        /* 拾音胶囊 */
         p.setPen(Qt::NoPen);
         p.setBrush(c);
-        p.drawRoundedRect(r.adjusted(r.width() / 3, 0, -r.width() / 3, -r.height() / 2), 5, 5);
-        QPen pen(c, 2.4);
-        p.setPen(pen);
+        p.drawRoundedRect(QRect(cx - 4, capTop, 8, capH), 4, 4);
+        /* U 型支架 + 引线 + 底座 */
+        p.setPen(QPen(c, 2.2, Qt::SolidLine, Qt::RoundCap));
         p.setBrush(Qt::NoBrush);
-        p.drawArc(r.adjusted(0, -r.height() / 8, 0, 0), 180 * 16, 180 * 16);
-        p.drawLine(QPoint(r.center().x(), r.bottom() - r.height() / 2 + 6),
-                   QPoint(r.center().x(), r.bottom()));
-        p.drawLine(QPoint(r.center().x() - 7, r.bottom()),
-                   QPoint(r.center().x() + 7, r.bottom()));
+        const int arcBottom = capTop + capH + 8;
+        p.drawArc(QRect(cx - 8, capTop + capH - 4, 16, 12), 180 * 16, 180 * 16);
+        p.drawLine(QPoint(cx, arcBottom), QPoint(cx, r.bottom() - 4));
+        p.drawLine(QPoint(cx - 6, r.bottom() - 3), QPoint(cx + 6, r.bottom() - 3));
     };
-    return makeIcon(paint, QColor(108, 111, 133), muted);
+    return makeIcon(paint, c, muted);
 }
 
 /* 齿轮图标：设置入口 */
@@ -98,34 +103,37 @@ QIcon gearIcon() {
     return makeIcon(paint, QColor(108, 111, 133));
 }
 
-QIcon speakerIcon(bool muted) {
+QIcon speakerIcon(bool muted, bool checked) {
+    const QColor c = Theme::instance().color(checked ? QStringLiteral("base")
+                                                     : QStringLiteral("subtext0"));
     auto paint = [muted](QPainter& p, const QRect& r, const QColor& c) {
-        p.setPen(Qt::NoPen);
-        p.setBrush(c);
         const int w = r.width(), h = r.height();
-        QPolygonF box;
-        box << QPointF(r.left(), r.top() + h * 0.35)
-            << QPointF(r.left() + w * 0.3, r.top() + h * 0.35)
-            << QPointF(r.left() + w * 0.55, r.top())
-            << QPointF(r.left() + w * 0.55, r.bottom())
-            << QPointF(r.left() + w * 0.3, r.bottom() - h * 0.35)
-            << QPointF(r.left(), r.bottom() - h * 0.35);
-        p.drawPolygon(box);
-        QPen pen(c, 2.4);
-        p.setPen(pen);
+        const int cy = r.center().y();
+        /* 喇叭锥体 */
+        QPolygonF cone;
+        cone << QPointF(r.left() + 2, cy - h * 0.14)
+             << QPointF(r.left() + w * 0.30, cy - h * 0.14)
+             << QPointF(r.left() + w * 0.50, r.top() + 1)
+             << QPointF(r.left() + w * 0.50, r.bottom() - 1)
+             << QPointF(r.left() + w * 0.30, cy + h * 0.14)
+             << QPointF(r.left() + 2, cy + h * 0.14);
+        p.setPen(QPen(c, 1.6, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
+        p.setBrush(c);
+        p.drawPolygon(cone);
+        p.setPen(QPen(c, 2.2, Qt::SolidLine, Qt::RoundCap));
         p.setBrush(Qt::NoBrush);
         if (muted) {
-            /* 静音：画叉 */
-            p.drawLine(QPoint(r.left() + w * 0.65, r.center().y() - 6),
-                       QPoint(r.right(), r.center().y() + 6));
-            p.drawLine(QPoint(r.left() + w * 0.65, r.center().y() + 6),
-                       QPoint(r.right(), r.center().y() - 6));
+            const QColor danger(210, 15, 57);
+            p.setPen(QPen(danger, 2.6, Qt::SolidLine, Qt::RoundCap));
+            p.drawLine(QPointF(r.left() + w * 0.58, cy - 5), QPointF(r.right() - 2, cy + 5));
+            p.drawLine(QPointF(r.left() + w * 0.58, cy + 5), QPointF(r.right() - 2, cy - 5));
         } else {
-            p.drawArc(QRect(r.right() - w * 0.35, r.center().y() - 7, w * 0.25, 14), 300 * 16, 120 * 16);
-            p.drawArc(QRect(r.right() - w * 0.45, r.center().y() - 12, w * 0.35, 24), 290 * 16, 140 * 16);
+            /* 两道声波弧 */
+            p.drawArc(QRect(r.left() + w * 0.56, cy - 6, 11, 12), -55 * 16, 110 * 16);
+            p.drawArc(QRect(r.left() + w * 0.56 - 3, cy - 11, 17, 22), -50 * 16, 100 * 16);
         }
     };
-    return makeIcon(paint, QColor(108, 111, 133));
+    return makeIcon(paint, c);
 }
 
 } // namespace
@@ -136,6 +144,7 @@ MainWindow::MainWindow(QWidget* parent)
                                       QStringLiteral("tomospeak")) {
     setWindowTitle(QStringLiteral("Tomospeak"));
     resize(1080, 720);
+    setMinimumSize(520, 420);
     setObjectName(QStringLiteral("TomospeakWindow"));
 
 #ifdef TOMOSPEAK_WITH_CORE
@@ -166,8 +175,8 @@ MainWindow::MainWindow(QWidget* parent)
 
     auto* rightCol = new QWidget(this);
     auto* rightLay = new QVBoxLayout(rightCol);
-    rightLay->setContentsMargins(20, 16, 20, 16);
-    rightLay->setSpacing(14);
+    rightLay->setContentsMargins(14, 10, 14, 10);
+    rightLay->setSpacing(10);
 
     auto* topBar = new QWidget(rightCol);
     topBar->setObjectName(QStringLiteral("TopBar"));
@@ -187,16 +196,18 @@ MainWindow::MainWindow(QWidget* parent)
     rightLay->addWidget(audioPanel, 1);
 
     auto* audioLay = new QVBoxLayout(audioPanel);
-    audioLay->setContentsMargins(18, 16, 18, 16);
-    audioLay->setSpacing(12);
+    audioLay->setContentsMargins(12, 10, 12, 10);
+    audioLay->setSpacing(8);
 
     auto* devRow = new QHBoxLayout;
-    devRow->setSpacing(10);
+    devRow->setSpacing(8);
     auto* inLbl = new QLabel(QStringLiteral("输入设备"), audioPanel);
     auto* outLbl = new QLabel(QStringLiteral("输出设备"), audioPanel);
+    m_panelInDev->setMinimumWidth(160);
+    m_panelOutDev->setMinimumWidth(160);
     devRow->addWidget(inLbl);
     devRow->addWidget(m_panelInDev, 1);
-    devRow->addSpacing(24);
+    devRow->addSpacing(16);
     devRow->addWidget(outLbl);
     devRow->addWidget(m_panelOutDev, 1);
     audioLay->addLayout(devRow);
@@ -204,8 +215,8 @@ MainWindow::MainWindow(QWidget* parent)
     audioLay->addWidget(m_gate);
 
     auto* dspGrid = new QGridLayout;
-    dspGrid->setHorizontalSpacing(32);
-    dspGrid->setVerticalSpacing(8);
+    dspGrid->setHorizontalSpacing(24);
+    dspGrid->setVerticalSpacing(4);
     dspGrid->addWidget(m_dspKeyboard, 0, 0);
     dspGrid->addWidget(m_dspEchoCancel, 0, 1);
     dspGrid->addWidget(m_dspNoise, 1, 0);
@@ -833,15 +844,17 @@ void MainWindow::buildSidebar() {
     m_micToggle = new QPushButton(bottom);
     m_micToggle->setObjectName(QStringLiteral("MuteToggle"));
     m_micToggle->setCheckable(true);
-    m_micToggle->setIcon(micIcon(false));
+    m_micToggle->setIcon(micIcon(false, false));
     m_micToggle->setToolTip(QStringLiteral("麦克风静音"));
     m_spkToggle = new QPushButton(bottom);
     m_spkToggle->setObjectName(QStringLiteral("MuteToggle"));
     m_spkToggle->setCheckable(true);
-    m_spkToggle->setIcon(speakerIcon(false));
+    m_spkToggle->setIcon(speakerIcon(false, false));
     m_spkToggle->setToolTip(QStringLiteral("扬声器静音"));
-    m_micToggle->setFixedSize(34, 34);
-    m_spkToggle->setFixedSize(34, 34);
+    m_micToggle->setFixedSize(36, 36);
+    m_micToggle->setIconSize(QSize(20, 20));
+    m_spkToggle->setFixedSize(36, 36);
+    m_spkToggle->setIconSize(QSize(20, 20));
 
     auto* inRow = new QHBoxLayout;
     inRow->setSpacing(6);
@@ -851,6 +864,8 @@ void MainWindow::buildSidebar() {
     outRow->setSpacing(6);
     outRow->addWidget(m_spkToggle);
     outRow->addWidget(m_sideOutDev, 1);
+    m_inRowLay = inRow;
+    m_outRowLay = outRow;
     bottomLay->addLayout(inRow);
     bottomLay->addLayout(outRow);
     lay->addWidget(bottom);
@@ -865,12 +880,23 @@ void MainWindow::toggleSidebar() {
     m_sideInDev->setVisible(!m_collapsed);
     m_sideOutDev->setVisible(!m_collapsed);
     m_sidebar->setFixedWidth(m_collapsed ? 64 : 300);
-    /* 折叠态：设置按钮排在展开按钮正下方，头像列随之整体下移 */
+    /* 折叠态：设置按钮排在展开按钮正下方，两者与头像/静音图标水平居中对齐 */
     m_topRowGrid->removeWidget(m_settingsBtn);
     if (m_collapsed) {
-        m_topRowGrid->addWidget(m_settingsBtn, 1, 0);
+        m_topRowGrid->setColumnStretch(0, 1);
+        m_topRowGrid->setColumnStretch(1, 0);
+        m_topRowGrid->addWidget(m_settingsBtn, 1, 0, Qt::AlignHCenter);
+        m_topRowGrid->setAlignment(m_collapseBtn, Qt::AlignHCenter);
+        m_inRowLay->setAlignment(m_micToggle, Qt::AlignHCenter);
+        m_outRowLay->setAlignment(m_spkToggle, Qt::AlignHCenter);
     } else {
+        m_topRowGrid->setColumnStretch(0, 0);
+        m_topRowGrid->setColumnStretch(1, 1);
         m_topRowGrid->addWidget(m_settingsBtn, 0, 2);
+        m_topRowGrid->setAlignment(m_collapseBtn, Qt::Alignment());
+        m_topRowGrid->setAlignment(m_settingsBtn, Qt::Alignment());
+        m_inRowLay->setAlignment(m_micToggle, Qt::Alignment());
+        m_outRowLay->setAlignment(m_spkToggle, Qt::Alignment());
     }
     m_settingsBtn->setVisible(true);
 }
@@ -1537,12 +1563,12 @@ void MainWindow::buildAudioPanel() {
 
     connect(m_micToggle, &QPushButton::toggled, this, [this](bool on) {
         playSound(on ? QStringLiteral("mic_muted") : QStringLiteral("mic_activated"));
-        m_micToggle->setIcon(micIcon(on));
+        m_micToggle->setIcon(micIcon(on, on));
         m_backend->setInputMute(on);
     });
     connect(m_spkToggle, &QPushButton::toggled, this, [this](bool on) {
         playSound(on ? QStringLiteral("sound_muted") : QStringLiteral("sound_resumed"));
-        m_spkToggle->setIcon(speakerIcon(on));
+        m_spkToggle->setIcon(speakerIcon(on, on));
         m_backend->setOutputMute(on);
     });
 }

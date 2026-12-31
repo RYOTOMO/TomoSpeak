@@ -121,6 +121,8 @@ private:
     QComboBox* m_sideInDev = nullptr;
     QComboBox* m_sideOutDev = nullptr;
     QGridLayout* m_topRowGrid = nullptr;
+    QHBoxLayout* m_inRowLay = nullptr;
+    QHBoxLayout* m_outRowLay = nullptr;
     bool m_collapsed = false;
 
     /* 频道区 */

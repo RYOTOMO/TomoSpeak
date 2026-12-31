@@ -13,6 +13,8 @@ GateSlider::GateSlider(QWidget* parent) : QWidget(parent) {
     setObjectName(QStringLiteral("GateSlider"));
     setMouseTracking(true);
     setCursor(Qt::PointingHandCursor);
+    /* 轨道 + 下方刻度文字需要的高度：高度不足时保持可读，不再被挤压 */
+    setMinimumHeight(46);
 }
 
 void GateSlider::setThresholdDb(float db) {
