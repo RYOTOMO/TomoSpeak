@@ -1,92 +1,194 @@
 # Tomospeak
 
-原生桌面 TeamSpeak 客户端。**无 Electron、无 WebEngine、无 WebView**：Qt Widgets + QSS 自建 UI，功能层基于开源的 [tsclientlib](https://github.com/ReSpeak/tsclientlib)（Rust），通过自写的 C ABI 桥接给 Qt C++。视觉风格继承自 `~/project/web-tracking`（Catppuccin Latte 浅色 / Mocha 深色）。
+原生 TeamSpeak 3 桌面客户端。**无 Electron、无 WebEngine、无 WebView**：Qt Widgets + QSS 自绘界面，功能层基于开源的 [tsclientlib](https://github.com/ReSpeak/tsclientlib)（Rust），通过手写的 C ABI 桥接给 Qt C++。视觉使用 Catppuccin Latte（浅色）/ Mocha（深色）两套主题。
 
-## 结构
+> **本项目 100% 由 AI 编写。** 详见下方[声明](#100-由-ai-编写)。
+
+## 100% 由 AI 编写
+
+| 环节 | 承担者 |
+|---|---|
+| 需求、取舍、验收、反馈 | 人类（本人） |
+| 首版方案规划（plan） | **GLM 5.3** |
+| 后续全部实现（build） | opencode 提供的免费模型：**DeepSeek V4.1 Flash Free**、**GLM 5.3 Flash** |
+| 代码、QSS、脚本、文档 | 上述模型直接产出，人类只做验收 |
+
+这意味着：架构、命名与代码风格都是模型输出的直接结果，没有经过人工重构润色。请按「能跑、够用」的标准来读它，而不是当成教学范例；发现问题欢迎开 issue。
+
+## 项目目的
+
+我日常用 TeamSpeak 3 客户端，但只用其中很小一部分功能。这个项目的目标是把**我实际会用的功能**搬到一条最顺手的路径上：
+
+1. **功能全部放在主界面（一级入口）**，不再依赖「菜单 → 子菜单 → 对话框」的多级查找：连接栏、频道区、用户列表、音频面板、身份浮层、齿轮菜单都在首屏，同时保持基本的视觉美观（统一配色、自绘控件、圆角与间距一致）。
+2. **彻底取消书签（bookmark）机制**：服务器地址、密码、服务器名自动记忆；连接成功即入库，可标记「默认服务器」并在启动时自动连接。原版「先建书签、再从书签连」的流程被删除。
+3. **统一身份**：一个身份（UID）与昵称贯穿所有服务器，不必为每个服务器单独建身份；需要时可生成/切换多个身份，但不再与服务器绑定。
+
+## 与技术选型的取舍
+
+- **不用 Web 技术栈**：没有 Chromium，冷启动快、内存占用低、安装包小。
+- **协议与音频交给 Rust**：`tsclientlib` 负责协议编解码，`cpal` + Opus 负责采集/播放，C++ 只做 UI 与状态展示。
+- **音频链路自建**：音量门、VAD、静音/音量、私语（定向语音）、通知音效都在 core 内实现，UI 只发命令、收事件。
+
+## 项目结构
 
 ```
-core/                 Rust 功能层（封装 tsclientlib，导出 C ABI）
-  include/tomospeak.h   C ABI 契约（Rust 与 C++ 的唯一接口标准）
-  src/bin/tscli.rs      无 UI 的协议层测试程序
-  README.md             线程模型、事件映射、tsclientlib 能力缺口清单
-src/                  Qt C++ UI 层
-  bridge/               TsBackend 抽象接口 + FfiBackend（真实 Rust core）+ MockBackend（假数据）
-  ui/                   主窗口、主题加载
-  ui/widgets/           自绘控件（FlowLayout / AvatarChip / UserVolumeSlider / GateSlider）
-styles/               app.qss.template（占位符模板）+ theme-light/dark.json
-assets/fonts/         Inter Variable（OFL 许可）
-assets/icons/         麦克风/扬声器静音按钮图标（由 GNOME Adwaita 主题 symbolic
-                      图标重着色渲染，LGPL 3.0 许可，48px PNG）
-assets/sounds/        通知音效（拷贝自 TeamSpeak 3 客户端默认音效包，
-                      版权归 TeamSpeak Systems——仅限本地个人使用，请勿再分发）
+core/                      Rust 功能层（封装 tsclientlib，导出 C ABI 静态库）
+  include/tomospeak.h        C ABI 契约——Rust 与 C++ 之间的唯一接口标准
+  src/lib.rs                 FFI 入口、连接任务、事件分发
+  src/audio.rs               cpal 采集/播放、Opus 编解码、混音、音量门
+  src/dsp.rs                 噪声抑制、瞬态抑制、回声消除、闪避
+  src/identity.rs            身份库（identities.json，0600；UID + hash-cash 计数）
+  src/notify.rs              通知音效解码/重采样/混音
+  src/commands.rs            命令枚举与投递
+  src/events.rs              C ABI 事件结构
+  src/bin/tscli.rs           无 UI 的协议层调试程序
+  README.md                  线程模型、事件映射、tsclientlib 能力缺口
+src/                       Qt C++ UI 层
+  main.cpp                   入口：字体、主题、样式目录定位、开发参数
+  bridge/TsBackend.h         UI 侧抽象接口（镜像 C ABI）
+  bridge/FfiBackend.*        真实 Rust core 后端
+  bridge/MockBackend.*       假数据后端（无服务器也能跑 UI）
+  ui/MainWindow.*            主窗口：连接栏 / 频道区 / 用户列表 / 音频面板 / 设置
+  ui/ChatDialog.*            私聊窗口
+  ui/Theme.*                 QSS 模板 @token@ 替换 + 颜色查询
+  ui/widgets/                自绘控件（FlowLayout / AvatarChip / 用户音量条 / 音量门滑条）
+styles/                    app.qss.template（@token@ 占位符）+ theme-light/dark.json + 图标
+assets/fonts/              Inter Variable（OFL 许可，随附 LICENSE）
+assets/icons/              静音/连接/离开等按钮图标（Adwaita symbolic 重着色，LGPL 3.0）
+core/tests/cabi/           C ABI 集成测试
+scripts/build-windows.ps1  Windows 一键构建 + windeployqt 部署
+for-developer.md           分发与 GitHub Release 方案（维护者阅读）
 ```
 
-## 构建运行
+注意：`master` 分支**不含音效目录**（`assets/sounds/` 已被忽略），音效相关说明见下方[分支说明](#分支说明)。
 
-依赖：qt6-base、cmake、ninja、rust（cargo）、libopus、libpulse 与 ALSA 开发包。当前里程碑 M2（真实协议 + 真实音频）：
+### 分支说明
+
+| 分支 | 内容 | 说明 |
+|---|---|---|
+| `master` | 代码、主题、字体、图标，无任何音效 | 可公开；构建出的版本静音 |
+| `with-sounds` | 额外带一套**自制短音效包**：自己连上/断开/掉线、他人进出当前频道 | 素材由本项目合成，可分发；按当前用法仅留本地 |
+
+TeamSpeak 3 原版音效包（79 个 wav）**不在仓库内**，因为它不能随任何公开仓库/Release 再分发。需要它时把音效目录放在仓库外（本机放在 `F:\project\tomospeak-sounds-ts3\`），在设置里把「音效目录」指向该路径即可；缺失的音效只会静默跳过，不影响其它功能。
+
+## 功能现状
+
+- **连接**：地址 + 密码 + 昵称；服务器地址/密码/名称自动记忆；默认服务器启动自动连接；连接失败/断开原因提示，断线自动重连（core 内）。
+- **频道**：频道树与子频道展开、进频道、权限/密码频道、创建/编辑/删除频道、频道主题。
+- **用户**：用户列表与头像栏、本地音量/静音（按用户）、poke、私聊（独立窗口 + 气泡）、右键菜单（改昵称、踢人、封禁、设置服务器组/频道组、查看权限）。
+- **语音**：语音激活（音量门，实时 25 Hz 电平）+ 可选按键说话（按住 F8，仍需通过音量门）、说话高亮（-45 dBFS VAD + 600 ms 拖尾）、私语/定向语音（多用户 + 多频道目标）、DSP（降噪、键盘瞬态抑制、实验性回声消除、说话时播放闪避）。
+- **身份**：多身份生成/切换/删除，UID 跨连接一致，`identities.json` 0600 持久化。
+- **通知**：连接/掉线/他人进出频道/私聊/poke 等事件音效；`master` 构建默认静音，`with-sounds` 分支自带自制音效包，也可在设置里指向任意音效目录。
+- **其它**：浅色/深色主题、侧栏折叠、窗口几何记忆、本地联系人（收藏昵称 + 在线状态）、toast 气泡。
+
+未实现（已知缺口）：文件传输、封禁列表界面、全局快捷键、自动更新。
+
+## 构建
+
+依赖总览：CMake ≥ 3.21、C++17 编译器、Qt 6（Widgets）、Rust（cargo）、Opus 与音频后端开发包。
+
+### Linux（Arch / Debian / Fedora）
 
 ```sh
-# 构建 UI + 自动 cargo build --release Rust core 并静态链接
-cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
-cmake --build build
-./build/tomospeak
+# Arch
+sudo pacman -S --needed base-devel cmake ninja qt6-base rust opus pulseaudio alsa-lib
 
-# 仅协议层 / 命令行调试
-cd core && cargo build --release
-./target/release/tscli --addr ts.example.com:9987 --nick yourname
+# Debian / Ubuntu
+sudo apt install build-essential cmake ninja-build qt6-base-dev \
+                 libopus-dev libpulse-dev libasound2-dev rustc cargo
 
-# 强制使用 MockBackend（无需连接服务器）
-TOMOSPEAK_BACKEND=mock ./build/tomospeak
+# Fedora
+sudo dnf install gcc-c++ cmake ninja-build qt6-qtbase-devel \
+                 opus-devel pulseaudio-libs-devel alsa-lib-devel rust cargo
 ```
 
-CMake 选项 `-DTOMOSPEAK_WITH_CORE=ON|OFF` 控制是否链接 Rust core（默认 ON）。
-`tscli` 也支持 `TOMOSPEAK_TEST_ADDR` / `TOMOSPEAK_TEST_PASSWORD` / `TOMOSPEAK_TEST_NICK` 环境变量。
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+cmake --build build          # 会自动 cargo build --release 并静态链接 core
+./build/tomospeak
+```
 
-## Windows 构建（在 Windows 上原生编译，产出 exe）
+首次构建会从 git 拉取并编译 `tsclientlib` 等 Rust 依赖，需要网络。音频优先走 PulseAudio，失败回退 ALSA/默认设备。
 
-音频在 Windows 上走 WASAPI（cpal 默认后端），Opus 由 `audiopus_sys` 自带源码静态编译，不需要单独安装 opus/pulse。前置条件：
+### Windows（原生 MSVC，避免 WSL 交叉编译）
 
-1. Rust（MSVC 工具链，rustup.rs）
+前置条件：
+
+1. Rust（**MSVC toolchain**，[rustup.rs](https://rustup.rs)）
 2. Visual Studio Build Tools 2022，勾选「使用 C++ 的桌面开发」
-3. CMake（加入 PATH）
+3. CMake 加入 PATH
 4. Qt 6 在线安装器，勾选 **MSVC 2022 64-bit** 组件
 
-然后在 PowerShell 里一键构建：
+一键构建（普通 PowerShell，无需 vcvars）：
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File scripts\build-windows.ps1
-# Qt 未装在默认位置时：-QtBin C:\Qt\6.8.1\msvc2022_64\bin
+# Qt 不在默认位置时：-QtBin C:\Qt\6.8.1\msvc2022_64\bin
+# 自定义输出：      -OutDir dist\tomospeak   -BuildDir build-windows
 ```
 
-产物为 `dist\tomospeak\`（`Tomospeak.exe` + Qt DLL + styles/assets），整个目录可拷贝到其他 Windows 机器运行。构建后会把 styles/assets 拷到可执行文件旁，`build-windows\` 里的 exe 也能直接运行。
+产物在 `dist\tomospeak\`：`Tomospeak.exe` + windeployqt 收集的 Qt DLL/插件 + `styles\` + `assets\`，整个目录可直接拷到别的 Windows 机器运行（未签名，首次运行可能触发 SmartScreen 提示）。
 
-不推荐从 WSL/Linux 交叉编译：Qt 6 没有现成的 MinGW 交叉包，需要自行编译整套 Qt（数小时），且无法在构建机上运行验证。
+手动构建等价于：
+
+```powershell
+cargo build --release --manifest-path core\Cargo.toml
+cmake -B build-windows -G "Visual Studio 17 2022" -A x64 `
+      -DCMAKE_PREFIX_PATH=C:\Qt\6.8.1\msvc2022_64
+cmake --build build-windows --config Release
+# 再用 windeployqt 部署 Tomospeak.exe，并拷贝 styles/、assets/ 到 exe 旁
+```
+
+Windows 音频走 WASAPI（cpal 默认后端），Opus 由 `audiopus_sys` 自带源码静态编译，无需另装 opus/pulse；Windows 构建使用独立的 `core/target-windows`，与 Linux 缓存互不影响。
+
+### 只构建界面（不链接 Rust core）
+
+```sh
+cmake -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DTOMOSPEAK_WITH_CORE=OFF
+cmake --build build
+TOMOSPEAK_BACKEND=mock ./build/tomospeak    # 假数据，无需服务器
+```
+
+## 运行、配置与数据位置
+
+| 内容 | 位置 |
+|---|---|
+| UI 配置（主题、窗口几何、服务器历史/密码、音量、音效目录） | Windows 注册表 `HKCU\Software\tomospeak\tomospeak`；Linux `~/.config/tomospeak/tomospeak.conf` |
+| 身份库（UID/密钥/计数） | Qt `AppConfigLocation`：Windows `%LOCALAPPDATA%\tomospeak\identities.json`；Linux `~/.config/tomospeak/identities.json`（0600） |
+| 音效 | 内置目录为 exe 旁 `assets/sounds`（仅 `with-sounds` 分支存在），可在设置里指向任意音效目录，如本地 TS3 音效包 |
+
+已知小问题：core 在 `ts_core_create` 时会先按默认目录（当前工作目录下的 `.tomospeak\`）初始化身份库，之后才切到 Qt 配置目录，因此便携目录里可能出现多余的 `.tomospeak\`。打包/分发时需清理，修法见 [for-developer.md](for-developer.md)。
 
 ## 开发辅助参数
 
-| 参数 | 作用 |
+| 参数 / 环境变量 | 作用 |
 |---|---|
 | `--dark` | 以深色主题启动 |
-| `--collapsed` | 以折叠侧边栏启动 |
-| `--screenshot <path>` | 启动 2 秒后截图退出（配合 `QT_QPA_PLATFORM=offscreen` 用于离屏检查） |
-
-环境变量：`TOMOSPEAK_AUTOCONNECT_ADDR` / `_NICK` / `_PASSWORD` 可在启动后直接连接（不经过地址输入框、不写历史/配置），用于脚本化联调。
-`TOMOSPEAK_BACKEND=mock` 时 `TOMOSPEAK_DEV_SHOW=whisper|chat|settings` 会在启动后直接打开对应弹窗（配合 `--screenshot` 检查弹窗样式）。
+| `--collapsed` | 以折叠侧栏启动 |
+| `--screenshot <path>` | 渲染 2 秒后截图退出（配 `QT_QPA_PLATFORM=offscreen` 做离屏检查） |
+| `TOMOSPEAK_BACKEND=mock` | 使用假数据后端 |
+| `TOMOSPEAK_DEV_SHOW=whisper\|chat\|settings` | mock 下启动即打开对应弹窗（配 `--screenshot`） |
+| `TOMOSPEAK_AUTOCONNECT_ADDR/_NICK/_PASSWORD` | 启动后直连（不写历史、不落配置），用于脚本化联调 |
+| `TOMOSPEAK_TEST_ADDR/_PASSWORD/_NICK` | `tscli` 的等价参数 |
 
 例：`QT_QPA_PLATFORM=offscreen ./build/tomospeak --dark --screenshot /tmp/dark.png`
 
-## 当前状态
-
-- **M1（已完成）**：真实 Rust core 接入——连接/断开、服务器名、频道列表、用户列表、进入频道、昵称/离开/静音、poke、踢人/封禁、建删频道等命令经 C ABI 全链路打通。
-- **M2（已完成）**：真实音频——cpal 采集/播放（优先 PulseAudio，失败回退 ALSA/默认设备）、格式与采样率自动转换（44.1/48 kHz、f32/i16/u16、声道映射）、Opus 编解码、音量门（阈值 dBFS，实时 MicLevel 25 Hz）、按住 F8 按键说话（应用窗口聚焦内有效）、他用户本地音量/静音生效；DSP 开关仍为界面占位。详见 `core/README.md` 的 Audio (M2) 章节。
-- **M3（已完成）**：频道管理（编辑名称/主题/密码、删除、创建频道/子频道、带密码频道进入）、用户组/权限（服务器组/频道组列表与指派、用户显式权限查看）、多身份管理（身份生成/选择/删除，持久化于 `~/.config/tomospeak/identities.json`（0600），UID 跨连接一致，hash-cash 计数器断线回写）；踢人/封禁/修改简介/本地静音接入右键菜单。
-- **M4（已完成）**：私聊（每用户独立窗口、未开窗 toast 预览）；talking 指示（远端 -45 dBFS VAD + 600ms hangover、自己发射状态，经 `UserUpdated` 推送，头像高亮）；DSP 实装（噪声底软扩展器、键盘瞬态抑制默认开，NLMS 回声消除实验性默认关，说话时播放闪避 0-40 dB）；通知音效（复用 TeamSpeak 音效包 wav，core 内解码/重采样/混音，设置页可配置音效包路径与通知音量，映射连接/私聊/poke/切频道/静音/进出频道等事件）。详见 `core/README.md` M4 章节。
-- **M5（已完成）**：私语/定向语音（用户/频道多选目标，`ts_set_whisper_targets` C ABI，发送端 `C2SWhisper` 包构建，入站 `S2CWhisper` → `TsUser.whispering` 状态，断开自动清除）；UI 私语目标选择器（音频面板按钮、用户/频道右键快捷私语、目标计数徽标、入站「私语」徽标与头像虚线环）、私聊窗口重做（头部在线/私语状态、气泡消息 + 时间戳、对方离开/回归提示）、toast 自动换行跟随窗口、右键菜单/设置页假项清理、闪避默认关闭等一批 UI 打磨；本地联系人（昵称收藏 + 在线状态显示）；窗口几何记忆。详见 `core/README.md` Whisper (M5) 章节。
-- **下一步**：M6（file transfer / ban 列表 / 全局快捷键等，待规划）。
-
 ## 架构约定
 
-- **接口契约先行**：`core/include/tomospeak.h` 是唯一接口标准；C++ 侧 `TsBackend`（QObject 接口）镜像它。`FfiBackend`（调 C ABI）与 `MockBackend`（假数据）可互换，UI 代码零改动。
-- **线程模型**：Rust 事件回调只做序列化并入队；Qt 侧统一在 GUI 线程出队后发信号，UI 线程不直接持有 Rust 对象。
-- **主题**：QSS 不支持变量，`styles/app.qss.template` 用 `@token@` 占位符，`Theme` 类在运行时替换；自绘控件用 `Theme::color(token)` 取色。
-- **事件即时性**：音量门面板实时渲染麦克风电平（`TsEvent_MicLevel`），没有"开始测试"。
+- **接口契约先行**：`core/include/tomospeak.h` 是唯一标准，C++ 侧 `TsBackend` 镜像它；`FfiBackend` 与 `MockBackend` 可互换，UI 代码零改动。
+- **线程模型**：Rust 回调只做深拷贝入队，Qt 在 GUI 线程出队后发信号；UI 线程不持有 Rust 对象。
+- **主题**：QSS 无变量，`styles/app.qss.template` 用 `@token@`，`Theme` 在运行时替换；自绘控件用 `Theme::color(token)` 取色。
+- **事件即时性**：麦克风电平 25 Hz 实时推送，没有「开始测试」按钮。
+
+## 许可证与合规提醒
+
+- **仓库不含 TeamSpeak 3 原始音效包**（git 历史已清除）。TS3 音效版权归 TeamSpeak Systems，仅限本地个人使用，请勿提交到公开仓库或随 Release 分发。
+- `with-sounds` 分支中的音效由本项目自行合成，可随构建产物分发。
+- Inter 字体为 SIL OFL 1.1（随附 `assets/fonts/LICENSE-Inter-OFL.txt`）；按钮图标源自 GNOME Adwaita symbolic（LGPL 3.0）；Qt 6 为 LGPLv3（动态链接）。
+- 仓库目前尚无顶层 LICENSE 文件，core crate 声明 `MIT OR Apache-2.0`；发布前需补齐，参见 [for-developer.md](for-developer.md)。
+
+## 开发者文档
+
+- [core/README.md](core/README.md)：线程模型、事件映射、tsclientlib 能力缺口、音频链路细节
+- [styles/README.md](styles/README.md)：主题 token 与 QSS 模板约定
+- [for-developer.md](for-developer.md)：Windows 分发形态选择、打包清单、GitHub Release 流程

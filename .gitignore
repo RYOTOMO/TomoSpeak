@@ -5,3 +5,5 @@ core/target-windows/
 dist/
 .cache/
 compile_commands.json
+# TS3 原版音效包版权归 TeamSpeak Systems，不入库；自制音效放在 with-sounds 分支
+assets/sounds/
