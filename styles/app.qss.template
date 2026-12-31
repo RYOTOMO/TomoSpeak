@@ -90,14 +90,16 @@ QLineEdit:disabled {
     padding: 0 14px;
     border: 1px solid @border@;
     border-radius: 12px;
-    background-color: @base@;
+    /* 比顶栏（mantle）亮一档，让输入区在暗色下也有清晰的“输入面” */
+    background-color: @surface0@;
     color: @text@;
-    font-size: 15px;
+    font-size: 14px;
     selection-background-color: @accent@;
 }
 
 #AddressInput:hover {
     border: 1px solid @border-hover@;
+    background-color: @surface1@;
 }
 
 #AddressInput:focus {
@@ -660,6 +662,10 @@ QListWidget {
     padding: 4px;
     color: @text@;
     font-size: 13px;
+}
+
+#HistoryPopup {
+    background-color: transparent;
 }
 
 #HistoryList {
