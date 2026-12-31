@@ -186,9 +186,10 @@ QPushButton:disabled {
 }
 
 #ConnectButton {
+    min-width: 58px;
     min-height: 46px;
     max-height: 46px;
-    padding: 0 16px;
+    padding: 0 18px;
     border: none;
     border-radius: 12px;
     background-color: @accent@;

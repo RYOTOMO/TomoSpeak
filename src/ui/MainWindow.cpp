@@ -476,7 +476,7 @@ void MainWindow::buildTopBar() {
     m_addressInput->installEventFilter(this);
     connect(m_addressInput, &QLineEdit::returnPressed, this, &MainWindow::onConnectClicked);
 
-    m_connectBtn = new QPushButton(QStringLiteral("连接"), this);
+    m_connectBtn = new QPushButton(this);
     m_connectBtn->setObjectName(QStringLiteral("ConnectButton"));
     m_connectBtn->setProperty("variant", "primary");
     m_connectBtn->setIconSize(QSize(22, 22));
@@ -484,12 +484,14 @@ void MainWindow::buildTopBar() {
     connect(m_connectBtn, &QPushButton::clicked, this, &MainWindow::onConnectClicked);
 }
 
-/* 连接/断开按钮：文字随状态切换，图标用 Adwaita 的勾/叉（assets/icons/） */
+/* 连接/断开按钮：纯图标（Adwaita 勾=连接，叉=断开），悬停提示兜底 */
 void MainWindow::refreshConnectButton() {
     if (!m_connectBtn)
         return;
     const bool connected = m_backend && m_backend->isConnected();
-    m_connectBtn->setText(connected ? QStringLiteral("断开") : QStringLiteral("连接"));
+    m_connectBtn->setText(QString());
+    m_connectBtn->setToolTip(connected ? QStringLiteral("断开连接")
+                                       : QStringLiteral("连接服务器"));
     const QString theme = Theme::instance().current() == QStringLiteral("dark")
                               ? QStringLiteral("dark")
                               : QStringLiteral("light");
