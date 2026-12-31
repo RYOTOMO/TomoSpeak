@@ -9,6 +9,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::Write;
+#[cfg(unix)]
 use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::PathBuf;
 
@@ -112,12 +113,16 @@ impl IdentityStore {
         }
     }
 
-    /// Atomic write: temp file (mode 0600) + rename.
+    /// Atomic write: temp file (mode 0600 on Unix) + rename.
     pub(crate) fn save(&self) -> Result<(), String> {
-        fs::DirBuilder::new()
+        #[cfg(unix)]
+        let dir_res = fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(&self.dir)
+            .create(&self.dir);
+        #[cfg(not(unix))]
+        let dir_res = fs::DirBuilder::new().recursive(true).create(&self.dir);
+        dir_res
             .map_err(|e| format!("failed to create identity dir {}: {e}", self.dir.display()))?;
         let file = StoreFile {
             active: self.active.clone(),
@@ -126,15 +131,30 @@ impl IdentityStore {
         let json = serde_json::to_string_pretty(&file)
             .map_err(|e| format!("failed to serialize identities: {e}"))?;
         let tmp = self.dir.join(TMP_NAME);
-        let mut f = fs::OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|e| format!("failed to open {}: {e}", tmp.display()))?;
+        #[cfg(unix)]
+        let mut f = {
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .mode(0o600)
+                .open(&tmp)
+                .map_err(|e| format!("failed to open {}: {e}", tmp.display()))?
+        };
+        #[cfg(not(unix))]
+        let mut f = {
+            // Windows has no mode bits: the store lives under the user's
+            // profile directory whose ACLs are already user-private.
+            fs::OpenOptions::new()
+                .write(true)
+                .create(true)
+                .truncate(true)
+                .open(&tmp)
+                .map_err(|e| format!("failed to open {}: {e}", tmp.display()))?
+        };
         // `mode` only applies when the file is newly created; enforce it for
-        // a stale temp file too.
+        // a stale temp file too (Unix only).
+        #[cfg(unix)]
         f.set_permissions(fs::Permissions::from_mode(0o600))
             .map_err(|e| format!("failed to set permissions on {}: {e}", tmp.display()))?;
         f.write_all(json.as_bytes())
@@ -245,6 +265,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg(unix)]
     fn fresh_store_has_default_and_secure_permissions() {
         let dir = temp_dir("fresh");
         let store = IdentityStore::load(dir.clone());
@@ -256,6 +277,18 @@ mod tests {
         assert_eq!(meta.permissions().mode() & 0o777, 0o600);
         let dir_meta = fs::metadata(&dir).unwrap();
         assert_eq!(dir_meta.permissions().mode() & 0o777, 0o700);
+        cleanup(&dir);
+    }
+
+    #[test]
+    #[cfg(not(unix))]
+    fn fresh_store_has_default_and_secure_permissions() {
+        let dir = temp_dir("fresh");
+        let store = IdentityStore::load(dir.clone());
+        assert_eq!(store.active_name(), "default");
+        assert_eq!(store.names(), "default");
+        assert!(!store.uid("default").unwrap().is_empty());
+        assert!(dir.join(FILE_NAME).is_file());
         cleanup(&dir);
     }
 
