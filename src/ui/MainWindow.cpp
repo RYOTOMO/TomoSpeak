@@ -11,6 +11,7 @@
 #include <QCloseEvent>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QEventLoop>
 #include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
@@ -564,6 +565,9 @@ void MainWindow::showHistoryPopup() {
     if (m_history.isEmpty() || m_historyPop)
         return;
     auto* pop = new QDialog(this, Qt::Popup | Qt::FramelessWindowHint);
+    pop->setObjectName(QStringLiteral("HistoryPopup"));
+    /* 列表自己有圆角，弹窗本体必须透明，否则四角会露出方形的默认底色 */
+    pop->setAttribute(Qt::WA_TranslucentBackground);
     pop->setAttribute(Qt::WA_DeleteOnClose);
     m_historyPop = pop;
     auto* lay = new QVBoxLayout(pop);
@@ -2437,6 +2441,21 @@ void MainWindow::closeEvent(QCloseEvent* e) {
     m_settings.setValue(QStringLiteral("ui/geometry"), saveGeometry());
     m_settings.setValue(QStringLiteral("last/address"), m_addressInput->text().trimmed());
     m_settings.setValue(QStringLiteral("identity/nickname"), m_nickEdit->text());
+
+    /* 彻底退出：先优雅断开（发 C2S 断开包并等服务器确认），再关闭程序。
+     * 否则连接任务随 core 析构被直接掐断，服务器上会残留 ghost 用户。
+     * 先隐藏窗口，用户感知为立即关闭，最多等 2.5s。 */
+    if (m_backend && m_backend->isConnected()) {
+        hide();
+        QEventLoop loop;
+        QTimer guard;
+        guard.setSingleShot(true);
+        connect(&guard, &QTimer::timeout, &loop, &QEventLoop::quit);
+        connect(m_backend, &TsBackend::disconnected, &loop, &QEventLoop::quit);
+        m_backend->disconnect();
+        guard.start(2500);
+        loop.exec(QEventLoop::ExcludeUserInputEvents);
+    }
     QMainWindow::closeEvent(e);
 }
 
