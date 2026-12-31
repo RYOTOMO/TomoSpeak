@@ -85,6 +85,7 @@ private:
     void toast(const QString& text);
     void positionToast();
     void applyThemeChoice(const QString& themeName);
+    void refreshMuteIcons();
 
     /* --- 私语（M5） --- */
     void showWhisperDialog();

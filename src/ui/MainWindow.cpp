@@ -11,6 +11,7 @@
 #include <QCloseEvent>
 #include <QDialogButtonBox>
 #include <QEvent>
+#include <QFile>
 #include <QFileDialog>
 #include <QFormLayout>
 #include <QInputDialog>
@@ -134,6 +135,17 @@ QIcon speakerIcon(bool muted, bool checked) {
         }
     };
     return makeIcon(paint, c);
+}
+
+/* 精细图标来自 Adwaita 主题预渲染 PNG（assets/icons/，两主题×常态/静音），
+ * 找不到文件时回退到上面的手绘版本 */
+QIcon assetIcon(const QString& fileName) {
+    QString dir = QDir(QCoreApplication::applicationDirPath())
+                      .absoluteFilePath(QStringLiteral("assets/icons"));
+    if (!QFile::exists(dir + QLatin1Char('/') + fileName))
+        dir = QStringLiteral(TOMOSPEAK_SOURCE_DIR "/assets/icons");
+    const QString path = dir + QLatin1Char('/') + fileName;
+    return QFile::exists(path) ? QIcon(path) : QIcon();
 }
 
 } // namespace
@@ -360,6 +372,10 @@ MainWindow::MainWindow(QWidget* parent)
 }
 
 void MainWindow::loadSettings() {
+    /* 记忆窗口几何（大小/位置/最大化），无效则用默认尺寸 */
+    const QByteArray geo = m_settings.value(QStringLiteral("ui/geometry")).toByteArray();
+    if (geo.isEmpty() || !restoreGeometry(geo))
+        resize(1080, 720);
     const QString lastAddr = m_settings.value(QStringLiteral("last/address")).toString();
     const QString nick = m_settings.value(QStringLiteral("identity/nickname"), QStringLiteral("Arch")).toString();
     m_nickEdit->setText(nick);
@@ -844,17 +860,16 @@ void MainWindow::buildSidebar() {
     m_micToggle = new QPushButton(bottom);
     m_micToggle->setObjectName(QStringLiteral("MuteToggle"));
     m_micToggle->setCheckable(true);
-    m_micToggle->setIcon(micIcon(false, false));
     m_micToggle->setToolTip(QStringLiteral("麦克风静音"));
     m_spkToggle = new QPushButton(bottom);
     m_spkToggle->setObjectName(QStringLiteral("MuteToggle"));
     m_spkToggle->setCheckable(true);
-    m_spkToggle->setIcon(speakerIcon(false, false));
     m_spkToggle->setToolTip(QStringLiteral("扬声器静音"));
     m_micToggle->setFixedSize(36, 36);
     m_micToggle->setIconSize(QSize(20, 20));
     m_spkToggle->setFixedSize(36, 36);
     m_spkToggle->setIconSize(QSize(20, 20));
+    refreshMuteIcons();
 
     auto* inRow = new QHBoxLayout;
     inRow->setSpacing(6);
@@ -1563,12 +1578,12 @@ void MainWindow::buildAudioPanel() {
 
     connect(m_micToggle, &QPushButton::toggled, this, [this](bool on) {
         playSound(on ? QStringLiteral("mic_muted") : QStringLiteral("mic_activated"));
-        m_micToggle->setIcon(micIcon(on, on));
+        refreshMuteIcons();
         m_backend->setInputMute(on);
     });
     connect(m_spkToggle, &QPushButton::toggled, this, [this](bool on) {
         playSound(on ? QStringLiteral("sound_muted") : QStringLiteral("sound_resumed"));
-        m_spkToggle->setIcon(speakerIcon(on, on));
+        refreshMuteIcons();
         m_backend->setOutputMute(on);
     });
 }
@@ -1706,6 +1721,24 @@ void MainWindow::showIdentityPopover() {
     m_identityPop->show();
 }
 
+void MainWindow::refreshMuteIcons() {
+    if (!m_micToggle || !m_spkToggle)
+        return;
+    const QString theme = Theme::instance().current() == QStringLiteral("dark")
+                              ? QStringLiteral("dark")
+                              : QStringLiteral("light");
+    const bool micMuted = m_micToggle->isChecked();
+    const QIcon mic = assetIcon(micMuted
+                                    ? QStringLiteral("mic-%1-muted-checked.png").arg(theme)
+                                    : QStringLiteral("mic-%1.png").arg(theme));
+    m_micToggle->setIcon(mic.isNull() ? micIcon(micMuted, micMuted) : mic);
+    const bool spkMuted = m_spkToggle->isChecked();
+    const QIcon spk = assetIcon(spkMuted
+                                    ? QStringLiteral("speaker-%1-muted-checked.png").arg(theme)
+                                    : QStringLiteral("speaker-%1.png").arg(theme));
+    m_spkToggle->setIcon(spk.isNull() ? speakerIcon(spkMuted, spkMuted) : spk);
+}
+
 /* 统一的主题切换入口：设置菜单 / 设置页 / 身份弹层共用，保证按钮文案同步 */
 void MainWindow::applyThemeChoice(const QString& themeName) {
     if (Theme::instance().current() != themeName)
@@ -1714,6 +1747,7 @@ void MainWindow::applyThemeChoice(const QString& themeName) {
     if (m_themeBtn)
         m_themeBtn->setText(themeName == QStringLiteral("light") ? QStringLiteral("切换深色")
                                                                  : QStringLiteral("切换浅色"));
+    refreshMuteIcons();
 }
 
 void MainWindow::refreshIdentities() {    if (!m_identityCombo)
@@ -2092,6 +2126,7 @@ void MainWindow::playSound(const QString& event) {
 }
 
 void MainWindow::closeEvent(QCloseEvent* e) {
+    m_settings.setValue(QStringLiteral("ui/geometry"), saveGeometry());
     m_settings.setValue(QStringLiteral("last/address"), m_addressInput->text().trimmed());
     m_settings.setValue(QStringLiteral("identity/nickname"), m_nickEdit->text());
     QMainWindow::closeEvent(e);

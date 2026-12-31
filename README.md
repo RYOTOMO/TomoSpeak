@@ -15,6 +15,8 @@ src/                  Qt C++ UI 层
   ui/widgets/           自绘控件（FlowLayout / AvatarChip / UserVolumeSlider / GateSlider）
 styles/               app.qss.template（占位符模板）+ theme-light/dark.json
 assets/fonts/         Inter Variable（OFL 许可）
+assets/icons/         麦克风/扬声器静音按钮图标（由 GNOME Adwaita 主题 symbolic
+                      图标重着色渲染，LGPL 3.0 许可，48px PNG）
 ```
 
 ## 构建运行
