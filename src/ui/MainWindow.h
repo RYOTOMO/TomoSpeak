@@ -3,6 +3,7 @@
 #include "bridge/MockBackend.h"
 #include "ui/widgets/GateSlider.h"
 #include <QHash>
+#include <QKeySequence>
 #include <QMainWindow>
 #include <QLineEdit>
 #include <QPointer>
@@ -22,6 +23,7 @@
 #include <QVBoxLayout>
 
 class ChatDialog;
+class QShortcut;
 
 class MainWindow : public QMainWindow {
     Q_OBJECT
@@ -87,8 +89,17 @@ private:
     void applyThemeChoice(const QString& themeName);
     void refreshMuteIcons();
     void refreshConnectButton();
+    void refreshPttLabel();
     void showContactsDialog();
     QString effectiveSoundDir();
+
+    /* --- 快捷键（可在设置页自定义，存于 QSettings shortcuts/*） --- */
+    void loadShortcuts();
+    void applyShortcuts();
+    QKeySequence shortcutSeq(const QString& id) const;
+    bool pttKeyMatches(QKeyEvent* e) const;
+    QHash<QString, QKeySequence> m_shortcutSeqs;
+    QList<QShortcut*> m_shortcuts;
 
     /* --- 私语（M5） --- */
     void showWhisperDialog();
