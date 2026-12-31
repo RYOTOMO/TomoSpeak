@@ -60,16 +60,16 @@ scripts/build-windows.ps1  Windows 一键构建 + windeployqt 部署
 for-developer.md           分发与 GitHub Release 方案（维护者阅读）
 ```
 
-注意：`master` 分支**不含音效目录**（`assets/sounds/` 已被忽略），音效相关说明见下方[分支说明](#分支说明)。
+注意：`assets/sounds/` 与 `.tomospeak/` 都在 `.gitignore` 里——音效包只存在于本地，不会上传到公开仓库；克隆者没有音效，构建与运行都不会报错（静默）。
 
 ### 分支说明
 
 | 分支 | 内容 | 说明 |
 |---|---|---|
-| `master` | 代码、主题、字体、图标，无任何音效 | 可公开；构建出的版本静音 |
-| `with-sounds` | 额外带一套**自制短音效包**：自己连上/断开/掉线、他人进出当前频道 | 素材由本项目合成，可分发；按当前用法仅留本地 |
+| `master` | 代码、主题、字体、图标；`assets/sounds/` 由本地放置（已 ignore） | 可公开；本机构建自带音效，别人克隆后静音 |
+| `with-sounds` | 额外带一套**自制短音效包**：自己连上/断开/掉线、他人进出当前频道 | 素材由本项目合成，需要「公开仓库也有声」时用 |
 
-TeamSpeak 3 原版音效包（79 个 wav）**不在仓库内**，因为它不能随任何公开仓库/Release 再分发。需要它时把音效目录放在仓库外（本机放在 `F:\project\tomospeak-sounds-ts3\`），在设置里把「音效目录」指向该路径即可；缺失的音效只会静默跳过，不影响其它功能。
+TeamSpeak 3 原版音效包（79 个 wav）**不进入 git**，因为它不能随任何公开仓库/Release 再分发。本机放在 `assets/sounds/`（构建时自动拷到 exe 旁，开箱有声），另存一份备份在仓库外 `F:\project\tomospeak-sounds-ts3\`；也可以放任意目录，在设置里把「音效目录」指过去。缺失的音效只会静默跳过，不影响其它功能。
 
 ## 功能现状
 
@@ -78,7 +78,7 @@ TeamSpeak 3 原版音效包（79 个 wav）**不在仓库内**，因为它不能
 - **用户**：用户列表与头像栏、本地音量/静音（按用户）、poke、私聊（独立窗口 + 气泡）、右键菜单（改昵称、踢人、封禁、设置服务器组/频道组、查看权限）。
 - **语音**：语音激活（音量门，实时 25 Hz 电平）+ 可选按键说话（按住 F8，仍需通过音量门）、说话高亮（-45 dBFS VAD + 600 ms 拖尾）、私语/定向语音（多用户 + 多频道目标）、DSP（降噪、键盘瞬态抑制、实验性回声消除、说话时播放闪避）。
 - **身份**：多身份生成/切换/删除，UID 跨连接一致，`identities.json` 0600 持久化。
-- **通知**：连接/掉线/他人进出频道/私聊/poke 等事件音效；`master` 构建默认静音，`with-sounds` 分支自带自制音效包，也可在设置里指向任意音效目录。
+- **通知**：连接/掉线/他人进出频道/私聊/poke 等事件音效；音效包放本地 `assets/sounds/`（不进 git），也可在设置里指向任意音效目录；没有音效时静默。
 - **其它**：浅色/深色主题、侧栏折叠、窗口几何记忆、本地联系人（收藏昵称 + 在线状态）、toast 气泡。
 
 未实现（已知缺口）：文件传输、封禁列表界面、全局快捷键、自动更新。
@@ -155,7 +155,7 @@ TOMOSPEAK_BACKEND=mock ./build/tomospeak    # 假数据，无需服务器
 |---|---|
 | UI 配置（主题、窗口几何、服务器历史/密码、音量、音效目录） | Windows 注册表 `HKCU\Software\tomospeak\tomospeak`；Linux `~/.config/tomospeak/tomospeak.conf` |
 | 身份库（UID/密钥/计数） | Qt `AppConfigLocation`：Windows `%LOCALAPPDATA%\tomospeak\tomospeak\identities.json`；Linux `~/.config/tomospeak/identities.json`（0600） |
-| 音效 | 内置目录为 exe 旁 `assets/sounds`（仅 `with-sounds` 分支存在），可在设置里指向任意音效目录，如本地 TS3 音效包 |
+| 音效 | 内置目录为 exe 旁 `assets/sounds`（`assets/sounds/` 已 ignore，本机放置即生效），可在设置里指向任意音效目录 |
 
 已知小问题：core 在 `ts_core_create` 时会先按默认目录（当前工作目录下的 `.tomospeak\`）初始化身份库，之后才切到 Qt 配置目录，因此便携目录里可能出现多余的 `.tomospeak\`。打包/分发时需清理，修法见 [for-developer.md](for-developer.md)。
 

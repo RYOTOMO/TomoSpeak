@@ -5,5 +5,7 @@ core/target-windows/
 dist/
 .cache/
 compile_commands.json
-# TS3 原版音效包版权归 TeamSpeak Systems，不入库；自制音效放在 with-sounds 分支
+# TS3 原版音效包版权归 TeamSpeak Systems，不入库（本地放 assets/sounds/ 仍可直接使用）
 assets/sounds/
+# 运行时身份残留（core 以 CWD 初始化身份库时生成），可能含私钥
+.tomospeak/

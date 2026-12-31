@@ -17,7 +17,7 @@
 ## 2. 现状与约束
 
 - 构建产物 `dist\tomospeak\`：`Tomospeak.exe`（约 12 MB）+ Qt DLL + 插件目录 + `styles\` + `assets\`；主分支构建约 63 MB（不含音效）。
-- 音效策略：`master` 不含音效；自制短音效包只在本地 `with-sounds` 分支；TS3 原版音效包放在仓库外 `F:\project\tomospeak-sounds-ts3\`，**不入库、不进 Release**。
+- 音效策略：`assets/sounds/` 已 ignore——本地放置即可随构建进包，**永不进入 git/公开仓库**；别人克隆后没有音效，构建与运行都静默不报错。自制可分发音效包在本地 `with-sounds` 分支；TS3 原版备份在仓库外 `F:\project\tomospeak-sounds-ts3\`。
 - `opengl32sw.dll` 约 20 MB，只是无 GPU/RDP 场景的软件渲染兜底。
 - 当前脚本未带 `--compiler-runtime`，依赖机器已装 VC++ 2015-2022 运行库。
 - 仓库无顶层 `LICENSE`；`dist/`、构建目录均已 gitignore；当前分支 `master`，尚未配置 GitHub remote。
@@ -66,7 +66,7 @@ Tomospeak-<version>-win64\
 | `opengl32sw.dll` | ⚠️ 可选 | 保留则 +20 MB，兼容 RDP/虚拟机；追求体积可 `--no-opengl-sw`，但要有「黑屏/白屏」的退路 |
 | `styles\`（本项目主题文件） | ✅ | 注意 windeployqt 也会往 `styles\` 放 `qmodernwindowsstyle.dll`，两者共存；程序靠 `app.qss.template` 判断是否为样式目录，切勿只拷其一 |
 | `assets\fonts\`、`assets\icons\` | ✅ | 需连同许可证文本一起分发 |
-| `assets\sounds\` | ⚠️ 视分支 | `master` 构建没有该目录；从 `with-sounds` 分支构建时是自制合成音（仅 5 个事件），可合法分发 |
+| `assets\sounds\` | ⚠️ 视本地情况 | 本地放了音效时会被构建拷进包，发布前必须删除；CI 用干净 checkout，天然没有该目录 |
 | `.tomospeak\` | ❌ | 运行时残留（可能含身份密钥），必须删除，否则泄露密钥 |
 | `*.pdb`、`core\target-*`、`build-*` | ❌ | 调试/中间产物 |
 
